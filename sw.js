@@ -1,7 +1,7 @@
 // The offline layer: keeps a copy of the app on the phone so it opens with no signal. Bump VERSION with
 // every app change (tools/publish.sh does it), so phones pick up the new copy; the app then offers an
 // Update button on the sites screen, never in the middle of an inspection.
-const VERSION = 'v0.3.0-202611211924';
+const VERSION = 'v0.3.1-202611291122';
 importScripts('js/upload_core.js');   // the upload steps the app uses too (SwpppUpload)
 const CACHE = 'swppp-inspect-' + VERSION;
 const SHELL = [
@@ -83,22 +83,33 @@ function idb(store, op, key, value) {
   });
 }
 
-// Background upload (Brandon, 11/21): the app asks for it when it leaves the screen or loses signal with a report
-// still waiting, and Chrome runs it once there is signal, app open or not (Android only; an iPhone uploads while
-// the app is open). Chrome caps how long one pass runs and doesn't say how long, so a pass stops between steps
-// after BG_BUDGET_MS and asks for another; each step is saved, so nothing is sent twice.
-const BG_BUDGET_MS = 150e3;
-const BG_LOCK_WAIT_MS = 20e3;   // the app, just sent to the background, lets go of the upload between steps
+// Background upload (Brandon, 11/21): the app asks for it as soon as a signed report starts up (and again when it
+// leaves the screen or loses signal), and Chrome runs it once there is signal, app open or not (Android only; an
+// iPhone uploads while the app is open). Chrome caps one pass at about 3 minutes, so a pass waits BG_LOCK_WAIT_MS at
+// most for the app to let go of the upload, then stops between steps after BG_BUDGET_MS and asks for another; each
+// step is saved, so nothing is sent twice.
+//
+// Card 277 (11/29): a pass that couldn't get the lock used to end as if it had finished, so Chrome never ran it
+// again, and a report signed and swiped away sat on the phone. Now a pass that leaves a report unfiled fails, and
+// Chrome tries again later (about 5 minutes, then 15).
+const BG_BUDGET_MS = 130e3;
+const BG_LOCK_WAIT_MS = 30e3;   // the app lets go between steps when it leaves the screen, at once when it is killed
 
 self.addEventListener('sync', (e) => {
-  if (e.tag === SwpppUpload.SYNC_TAG) e.waitUntil(backgroundUpload());
+  if (e.tag === SwpppUpload.SYNC_TAG) e.waitUntil(backgroundUpload(e.lastChance));
 });
 
-async function backgroundUpload() {
+const note = (id, text) => SwpppUpload.trail((k) => kv('get', k), (k, v) => kv('put', k, v), id, text);
+
+async function backgroundUpload(lastChance) {
   const U = SwpppUpload;
   const t0 = Date.now();
+  const waiting0 = (await idb('reports', 'all').catch(() => [])).filter((r) => r.status === 'signed');
+  for (const r of waiting0) await note(r.id, `bg sync fired${lastChance ? ' (last chance)' : ''}`);
   const done = await U.withLock(BG_LOCK_WAIT_MS, async (held) => {
     if (!held) return { busy: true };   // the app is uploading on screen
+    const t1 = Date.now();
+    for (const r of waiting0) await note(r.id, `bg got the lock after ${Math.round((t1 - t0) / 1000)} s`);
     const code = await kv('get', 'code');
     const url = await kv('get', 'backend_url');
     if (!code || !url) return { filed: [] };
@@ -108,23 +119,36 @@ async function backgroundUpload() {
       getReport: (id) => idb('reports', 'get', id),
       putReport: (r) => idb('reports', 'put', null, r),
       getBlob: (k) => idb('blobs', 'get', k),
-      stop: () => Date.now() - t0 > BG_BUDGET_MS,
+      trail: (id) => U.trailFor((k) => kv('get', k), id),
+      stop: () => Date.now() - t1 > BG_BUDGET_MS,
     };
     const waiting = (await idb('reports', 'all')).filter((r) => r.status === 'signed');
     const filed = [];
     for (const r of waiting) {
       try {
-        if (await U.uploadOne(r.id, io)) filed.push(r);
+        if (await U.uploadOne(r.id, io, (t) => note(r.id, 'bg ' + t))) filed.push(r);
       } catch (err) {
-        if (err.name === 'Paused') return { filed, more: true };
+        if (err.name === 'Paused') { await note(r.id, 'bg paused (time up), asking for another pass'); return { filed, more: true }; }
+        await note(r.id, `bg stopped: ${err.name} ${err.message}`);
         await tellApp(filed);
         throw err;   // no signal, or the script refused: Chrome tries again later
       }
     }
     return { filed };
   });
-  if (done.busy) return;
-  if (done.more) await self.registration.sync.register(U.SYNC_TAG).catch(() => {});
+  if (done.busy) {
+    const still = (await idb('reports', 'all').catch(() => [])).filter((r) => r.status === 'signed');
+    for (const r of still) await note(r.id, 'bg lock busy, Chrome will try again');
+    if (still.length) throw new Error('the app holds the upload');   // fail, so Chrome runs it again
+    return;
+  }
+  if (done.more) {
+    // another pass: registered from here when Chrome allows it, else this one fails and Chrome retries it
+    const again = await self.registration.sync.register(U.SYNC_TAG).then(() => true, () => false);
+    await tellApp(done.filed);
+    if (!again) throw new Error('paused, more to send');
+    return;
+  }
   await tellApp(done.filed);
 }
 

@@ -13,6 +13,32 @@
 
   const LOCK = 'swppp-upload';
   const SYNC_TAG = 'swppp-upload';
+  const TRAIL = 'upload_trail';
+  const TRAIL_FILE = 'Upload trail.txt';
+
+  // The upload trail (card 277, 11/29: a report signed and swiped away on his Pixel never filed, and nothing on the
+  // phone said why). Both sides write one short line per event to the phone's store, and a report that went through
+  // the background takes its lines up as 'Upload trail.txt' in its data folder, so the next miss reads off Drive.
+  // get/put are the store's kv read and write. Never throws: the trail must not stop an upload.
+  async function trail(get, put, id, text) {
+    try {
+      const d = new Date();
+      const at = `${d.getMonth() + 1}/${d.getDate()} ${d.toTimeString().slice(0, 8)}`;
+      const lines = (await get(TRAIL)) || [];
+      lines.push(`${at} ${String(id || '-').slice(0, 8)} ${text}`);
+      await put(TRAIL, lines.slice(-120));
+    } catch (e) { /* storage blocked: no trail */ }
+  }
+
+  // This report's lines, or '' when it never went near the background (an on-screen upload needs no trail).
+  async function trailFor(get, id) {
+    try {
+      const mine = ((await get(TRAIL)) || []).filter((l) => l.split(' ')[2] === String(id).slice(0, 8));
+      return mine.some((l) => / (bg|hidden)[ ,:]/.test(l)) ? mine.join('\n') + '\n' : '';
+    } catch (e) {
+      return '';
+    }
+  }
 
   // A paused pass (the background ran out of its time) isn't a failure: the next pass picks up there.
   class Paused extends Error {
@@ -82,6 +108,14 @@
       r.upload.done.push(f.name);
       await io.putReport(r);
     }
+    // the trail goes up with the report when the background had a hand in it (io.trail returns its text)
+    const log = io.trail && !r.upload.done.includes(TRAIL_FILE) ? await io.trail(r.id) : '';
+    if (log) {
+      halt();
+      await io.call({ action: 'file', code: io.code, report_id: r.id, name: TRAIL_FILE, kind: 'log', mime: 'text/plain', data: await (io.toBase64 || toBase64)(new Blob([log], { type: 'text/plain' })) }, 60000);
+      r.upload.done.push(TRAIL_FILE);
+      await io.putReport(r);
+    }
     halt();
     say('Filing the report');
     const out = await io.call({ action: 'finish', code: io.code, report_id: r.id }, 120000);
@@ -111,5 +145,5 @@
     }
   }
 
-  g.SwpppUpload = { LOCK, SYNC_TAG, Paused, toBase64, post, uploadOne, withLock };
+  g.SwpppUpload = { LOCK, SYNC_TAG, TRAIL_FILE, trail, trailFor, Paused, toBase64, post, uploadOne, withLock };
 })(self);

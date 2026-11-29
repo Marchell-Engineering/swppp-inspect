@@ -2,7 +2,7 @@
 // Everything is saved on the phone as it is typed; nothing needs signal until the upload.
 
 import { kv, reports, blobs, persist, uid } from './store.js';
-import { signIn, refreshConfig, flushQueue, askBackgroundUpload, net, act, rememberBackend, historyPdf, qspSource, qspPhoto } from './api.js';
+import { signIn, refreshConfig, flushQueue, askBackgroundUpload, trailNote, net, act, rememberBackend, historyPdf, qspSource, qspPhoto } from './api.js';
 import { fetchForecast, fetchGauges, lastRain, classify, whatsDue, mergeSeen, unionSeen, typeReasons, eventText, localDate, fmtLocal } from './weather.js';
 import { SECTIONS, ALL_QUESTIONS, TYPES, PHASES, PRIORITY_DAYS, NAL, shownSections, shownQuestions, TYPE_SECTIONS, LEADS, MISSED_REASONS } from './checklist.js';
 import { shrinkPhoto, photoDataUrl, blobToDataUrl, where, exifGps, metres, SigPad } from './media.js';
@@ -1517,6 +1517,7 @@ async function finish(btn) {
     R.pdf_name = pdfName;   // in the record too, so the laptop tools can tell same-day PDFs apart
     rec.status = 'signed';
     await reports.put(rec);
+    trailNote(rec.id, 'signed');
     cur = null;
     go({ name: 'done', id: rec.id }, true);
     flush();
@@ -1792,24 +1793,33 @@ let handoff = null;   // stops the on-screen upload when the app goes to the bac
 async function flush(loud) {
   const waiting = (await reports.all()).filter((r) => r.status === 'signed');
   if (!waiting.length) return;
+  const ids = waiting.map((r) => r.id);
   if (!navigator.onLine) {
-    askBackgroundUpload();
+    askBackgroundUpload('no signal', ids);
     if (loud) toast('No signal yet. It will upload once there is some.');
     return;
   }
   if (document.visibilityState !== 'visible') {
-    askBackgroundUpload();
+    askBackgroundUpload('hidden, flush', ids);
     return;
   }
+  // one upload on screen at a time: a second flush (the 90 s timer, back online) must not take over the hand-off,
+  // or leaving the screen would stop nothing and the app would keep the lock (card 277, 11/29)
+  if (handoff) return;
   handoff = new AbortController();
   const awake = await keepAwake();
   let res;
   try {
-    res = await flushQueue((r, text) => {
+    const up = flushQueue((r, text) => {
       uploadNote[r.id] = text;
       const el = document.getElementById('up-' + r.id);
       if (el) el.lastChild.textContent = text;
     }, handoff.signal);
+    // Ask for the background pass as the upload starts, not only when the app leaves the screen: a swipe can kill the
+    // app before it gets that far (card 277). The app asked for the upload lock first, so the pass waits behind it.
+    // (At most 3 s: with no offline layer running, its 'ready' never comes.)
+    await Promise.race([askBackgroundUpload('upload start', ids), new Promise((ok) => setTimeout(ok, 3000))]);
+    res = await up;
   } finally {
     handoff = null;
     if (awake) awake.release().catch(() => {});
@@ -1822,9 +1832,9 @@ async function flush(loud) {
     for (const r of waiting) uploadNote[r.id] = 'Uploading in the background.';
     retryTimer = setTimeout(() => flush(), 30e3);
   } else if (handed) {
-    askBackgroundUpload();
+    askBackgroundUpload('hidden, handed off', ids);
   } else if (failed) {
-    askBackgroundUpload();
+    askBackgroundUpload('on-screen upload failed', ids);
     retryTimer = setTimeout(() => flush(), [10e3, 30e3, 60e3][Math.min(retryStep, 2)]);
     retryStep += 1;
     if (loud) toast('Not through yet. It will keep trying.');
@@ -1849,9 +1859,10 @@ async function keepAwake() {
 
 // the app left the screen: stop between steps, and let the background finish
 async function toBackground() {
-  if (!(await reports.all()).some((r) => r.status === 'signed')) return;
-  askBackgroundUpload();
-  if (handoff) handoff.abort();
+  if (handoff) handoff.abort();   // first, before any wait: a swipe can kill the app in the next moment
+  const ids = (await reports.all()).filter((r) => r.status === 'signed').map((r) => r.id);
+  if (!ids.length) return;
+  askBackgroundUpload('hidden', ids);
 }
 
 // ---------------------------------------------------------------------------------------------

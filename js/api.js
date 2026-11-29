@@ -118,6 +118,7 @@ export function flushQueue(onProgress = () => {}, signal = null) {
         getReport: (id) => reports.get(id),
         putReport: (r) => reports.put(r),
         getBlob: (k) => blobs.get(k),
+        trail: (id) => U.trailFor((k) => kv.get(k), id),
         stop: () => !!(signal && signal.aborted),
       };
       const queue = pending(await reports.all());
@@ -137,15 +138,26 @@ export function flushQueue(onProgress = () => {}, signal = null) {
   return running;
 }
 
+// One line on the upload trail for this report (upload_core.js says what the trail is for).
+export function trailNote(id, text) {
+  return U.trail((k) => kv.get(k), (k, v) => kv.set(k, v), id, text);
+}
+
 // Ask the offline layer to upload in the background (Chrome on Android); a phone without it does nothing.
-export async function askBackgroundUpload() {
+// `ids` are the reports waiting, for the trail.
+export async function askBackgroundUpload(why = '', ids = []) {
+  let out = 'no background sync on this phone';
   try {
-    if (!('serviceWorker' in navigator)) return false;
-    const reg = await navigator.serviceWorker.ready;
-    if (!reg.sync) return false;
-    await reg.sync.register(U.SYNC_TAG);
-    return true;
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.ready;
+      if (reg.sync) {
+        await reg.sync.register(U.SYNC_TAG);
+        out = 'background sync registered';
+      }
+    }
   } catch (e) {
-    return false;
+    out = `background sync refused: ${e.name} ${e.message}`;
   }
+  for (const id of ids) await trailNote(id, `${why ? why + ': ' : ''}${out}`);
+  return out === 'background sync registered';
 }
