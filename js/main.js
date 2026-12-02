@@ -12,6 +12,7 @@ import { SEEN, NOTES, WEATHER_PICKS, DUMP_PICKS, money, mapUrl, walkPdfName, loo
 import { Recorder, supported as canRecord, closeStale, clipKey, extFor, fmtSecs, totalSecs } from './voice.js';
 import { h, segBtn } from './dom.js';
 import { historyView, reportRow } from './history.js';
+import { fillTest, testPhoto, testSignature, TEST_PHOTOS } from './selftest.js';
 
 const $app = document.getElementById('app');
 const $title = document.getElementById('title');
@@ -135,6 +136,14 @@ function renderSignIn(error) {
 // ---------------------------------------------------------------------------------------------
 // home: the sites, anything waiting to upload, recent reports
 
+// the one-tap upload test (card 411), on the TEST site only; it waits for any report still uploading, so the
+// test's trail is its own
+function testButton(site, waiting) {
+  const btn = h('button', { class: 'btn ghost block', style: 'margin-top:6px', disabled: !!waiting }, waiting ? 'Send a test report (once the upload above is done)' : 'Send a test report');
+  btn.addEventListener('click', () => sendTestReport(site, btn));
+  return btn;
+}
+
 async function renderHome() {
   cur = null;
   const cfg = await kv.get('config');
@@ -209,7 +218,8 @@ async function renderHome() {
       h('div', { class: 'chips' }, chips),
       h('button', { class: 'btn primary block', onclick: () => startInspection(site) }, 'Start inspection'),
       h('button', { class: 'btn ghost block', style: 'margin-top:6px', onclick: () => startInspection(site, 'missed') }, "Couldn't inspect"),
-      historyButton(site)));
+      historyButton(site),
+      site.test ? testButton(site, waiting.length) : null));
   }
 
   const alerts = await alertsCard(cfg);
@@ -299,6 +309,13 @@ async function pullWeather(site, timeoutMs = 20000) {
 
 async function startInspection(site, kind = 'inspection') {
   if (site.kind === 'bank') return startBankWalk(site);
+  const rec = await newDraft(site, kind);
+  go({ name: 'inspect', id: rec.id });
+  where().then((g) => keepFix(rec.id, g));
+}
+
+// a new inspection or couldn't-inspect record for a site, saved on the phone as a draft
+async function newDraft(site, kind) {
   const cfg = await kv.get('config');
   const now = Date.now();
   const tz = site.tz || 'America/Los_Angeles';
@@ -346,8 +363,32 @@ async function startInspection(site, kind = 'inspection') {
   }
   const rec = { id, site_id: site.id, status: 'draft', created_ms: now, updated_ms: now, data: R, files: [], meta: { pdf_name: site.pdf_name } };
   await reports.put(rec);
-  go({ name: 'inspect', id });
-  where().then((g) => keepFix(id, g));
+  return rec;
+}
+
+// The one-tap upload test on the TEST site (Brandon 12/2, card 411; selftest.js): a weekly filled in the good way,
+// made-up photos and signature, signed through the same steps as Sign & finish and queued. He swipes the app away.
+async function sendTestReport(site, btn) {
+  btn.disabled = true;
+  btn.textContent = 'Making the test report…';
+  try {
+    const rec = await newDraft(site, 'inspection');
+    const R = rec.data;
+    fillTest(R);
+    for (let n = 1; n <= TEST_PHOTOS; n++) {
+      const id = uid().slice(0, 8);
+      await blobs.put(`photo:${rec.id}:${id}`, await testPhoto(n, TEST_PHOTOS));
+      R.photos.push({ id, ref: 'site', caption: `Test photo ${n}`, taken_ms: Date.now(), gps: null });
+    }
+    await sealReport(rec, R, await testSignature());
+    go({ name: 'done', id: rec.id }, true);
+    flush();
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = 'Send a test report';
+    toast('Something went wrong making the test report: ' + e.message, 6000);
+    console.error(e);
+  }
 }
 
 // the phone's fix after Start. Once the inspector has put the report on the site's own point (a write-up away
@@ -1579,61 +1620,11 @@ async function finish(btn) {
   try {
     // signing with the recorder on stops it; everything said so far goes with the walk
     if (voiceRec && voiceRec.state === 'recording') await voiceRec.stop();
-    // voice clips (a bank walk): named by number and the time they started, so the laptop's transcript reads in order
-    R.voice = (R.voice || []).filter((c) => c.bytes);
-    for (const c of R.voice) c.file = `Voice note ${String(c.n).padStart(2, '0')} (${shortTime(c.started_ms, R.tz).replace(':', '.')}).${extFor(c.mime)}`;
     if (R.kind !== 'bank' && !R.weather.forecast && navigator.onLine) {
       const wx = await pullWeather(cur.site, 10000).catch(() => null);
       if (wx && wx.forecast) applyWeather(wx);
     }
-    // Finished is the end the inspector typed (a write-up after the walk, card 652), else now; the signature keeps
-    // the real signing time, so the record shows when it was written up
-    const signedMs = Date.now();
-    R.finished_ms = R.end_ms || signedMs;
-    // a QSP's correction of a delegate's report is signed by the QSP; the delegate stays the inspector (Brandon 11/20)
-    const signer = R.corrected_by || R.inspector;
-    R.signature = { signed_ms: signedMs, name: signer.name, title: signer.title, cert: signer.cert || '' };
-    // photo order in the PDF: open items, new items, problems (a bank walk's billed items, in draw order), then the site
-    const billedOrder = (p) => (R.billed || []).findIndex((x) => 'billed:' + x.id === p.ref);
-    const rank = (p) => ({ carried: 0, item: 1, q: 2, billed: 2, site: 3 }[p.ref.split(':')[0]] ?? 4);
-    if (R.kind === 'bank') R.photos.sort((a, b) => rank(a) - rank(b) || billedOrder(a) - billedOrder(b) || a.taken_ms - b.taken_ms);
-    else R.photos.sort((a, b) => rank(a) - rank(b) || a.taken_ms - b.taken_ms);
-    R.carried.forEach((x) => { if (x.status === 'open') x.close_note = ''; });
-
-    const sigBlob = await pad.toBlob();
-    await blobs.put(`sig:${rec.id}`, sigBlob);
-    const logo = await fetch('img/logo.png').then((r) => r.blob()).then(blobToDataUrl).catch(() => null);
-    const pdf = await buildPdf(R, {
-      logo,
-      sig: await blobToDataUrl(sigBlob),
-      loadPhoto: async (p) => {
-        const b = await blobs.get(`photo:${rec.id}:${p.id}`);
-        return b ? photoDataUrl(b) : null;
-      },
-    });
-    await blobs.put(`pdf:${rec.id}`, pdf);
-
-    // a Couldn't-inspect record is named date first, never ending in the date, so billing doesn't count it
-    const missed = R.kind === 'missed';
-    const same = (await reports.all()).filter((x) => x.id !== rec.id && x.site_id === rec.site_id && x.status !== 'draft' && !x.data.revises && x.data.date === R.date && (x.data.kind === 'missed') === missed).length;
-    const base = missed
-      ? `${R.date} ${R.site.name} - Inspection Not Conducted.pdf`
-      : R.kind === 'bank' ? walkPdfName(rec.meta.pdf_name, R)
-      : (rec.meta.pdf_name || `${R.site.name}-CA SWPPP-{date}.pdf`).replace('{date}', R.date);
-    // a correction keeps the name of the report it replaces, so billing counts the inspection once
-    const pdfName = R.revises ? rec.meta.pdf_name_final : same ? base.replace(/\.pdf$/i, ` (${same + 1}).pdf`) : base;
-    const safe = (s) => (s || 'Photo').replace(/[\\/:*?"<>|#%]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 60);
-    rec.files = [
-      ...R.photos.map((p, i) => ({ key: `photo:${rec.id}:${p.id}`, name: `Photo ${String(i + 1).padStart(2, '0')} - ${safe(p.caption)}.jpg`, kind: 'photo', mime: 'image/jpeg' })),
-      ...R.voice.map((c) => ({ key: clipKey(rec.id, c.id), name: c.file, kind: 'audio', mime: c.mime })),
-      { key: `sig:${rec.id}`, name: 'Signature.png', kind: 'signature', mime: 'image/png' },
-      { key: `pdf:${rec.id}`, name: pdfName, kind: 'pdf', mime: 'application/pdf' },
-    ];
-    rec.meta = { ...rec.meta, pdf_name_final: pdfName, date: R.date };
-    R.pdf_name = pdfName;   // in the record too, so the laptop tools can tell same-day PDFs apart
-    rec.status = 'signed';
-    await reports.put(rec);
-    trailNote(rec.id, 'signed');
+    await sealReport(rec, R, await pad.toBlob());
     cur = null;
     go({ name: 'done', id: rec.id }, true);
     flush();
@@ -1643,6 +1634,61 @@ async function finish(btn) {
     toast('Something went wrong making the PDF: ' + e.message, 6000);
     console.error(e);
   }
+}
+
+// Sign a report and queue it: the signature, the PDF made on the phone, the files to upload, status 'signed'.
+// Sign & finish and the one-tap test both come through here.
+async function sealReport(rec, R, sigBlob) {
+  // voice clips (a bank walk): named by number and the time they started, so the laptop's transcript reads in order
+  R.voice = (R.voice || []).filter((c) => c.bytes);
+  for (const c of R.voice) c.file = `Voice note ${String(c.n).padStart(2, '0')} (${shortTime(c.started_ms, R.tz).replace(':', '.')}).${extFor(c.mime)}`;
+  // Finished is the end the inspector typed (a write-up after the walk, card 652), else now; the signature keeps
+  // the real signing time, so the record shows when it was written up
+  const signedMs = Date.now();
+  R.finished_ms = R.end_ms || signedMs;
+  // a QSP's correction of a delegate's report is signed by the QSP; the delegate stays the inspector (Brandon 11/20)
+  const signer = R.corrected_by || R.inspector;
+  R.signature = { signed_ms: signedMs, name: signer.name, title: signer.title, cert: signer.cert || '' };
+  // photo order in the PDF: open items, new items, problems (a bank walk's billed items, in draw order), then the site
+  const billedOrder = (p) => (R.billed || []).findIndex((x) => 'billed:' + x.id === p.ref);
+  const rank = (p) => ({ carried: 0, item: 1, q: 2, billed: 2, site: 3 }[p.ref.split(':')[0]] ?? 4);
+  if (R.kind === 'bank') R.photos.sort((a, b) => rank(a) - rank(b) || billedOrder(a) - billedOrder(b) || a.taken_ms - b.taken_ms);
+  else R.photos.sort((a, b) => rank(a) - rank(b) || a.taken_ms - b.taken_ms);
+  R.carried.forEach((x) => { if (x.status === 'open') x.close_note = ''; });
+
+  await blobs.put(`sig:${rec.id}`, sigBlob);
+  const logo = await fetch('img/logo.png').then((r) => r.blob()).then(blobToDataUrl).catch(() => null);
+  const pdf = await buildPdf(R, {
+    logo,
+    sig: await blobToDataUrl(sigBlob),
+    loadPhoto: async (p) => {
+      const b = await blobs.get(`photo:${rec.id}:${p.id}`);
+      return b ? photoDataUrl(b) : null;
+    },
+  });
+  await blobs.put(`pdf:${rec.id}`, pdf);
+
+  // a Couldn't-inspect record is named date first, never ending in the date, so billing doesn't count it
+  const missed = R.kind === 'missed';
+  const same = (await reports.all()).filter((x) => x.id !== rec.id && x.site_id === rec.site_id && x.status !== 'draft' && !x.data.revises && x.data.date === R.date && (x.data.kind === 'missed') === missed).length;
+  const base = missed
+    ? `${R.date} ${R.site.name} - Inspection Not Conducted.pdf`
+    : R.kind === 'bank' ? walkPdfName(rec.meta.pdf_name, R)
+    : (rec.meta.pdf_name || `${R.site.name}-CA SWPPP-{date}.pdf`).replace('{date}', R.date);
+  // a correction keeps the name of the report it replaces, so billing counts the inspection once
+  const pdfName = R.revises ? rec.meta.pdf_name_final : same ? base.replace(/\.pdf$/i, ` (${same + 1}).pdf`) : base;
+  const safe = (s) => (s || 'Photo').replace(/[\\/:*?"<>|#%]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 60);
+  rec.files = [
+    ...R.photos.map((p, i) => ({ key: `photo:${rec.id}:${p.id}`, name: `Photo ${String(i + 1).padStart(2, '0')} - ${safe(p.caption)}.jpg`, kind: 'photo', mime: 'image/jpeg' })),
+    ...R.voice.map((c) => ({ key: clipKey(rec.id, c.id), name: c.file, kind: 'audio', mime: c.mime })),
+    { key: `sig:${rec.id}`, name: 'Signature.png', kind: 'signature', mime: 'image/png' },
+    { key: `pdf:${rec.id}`, name: pdfName, kind: 'pdf', mime: 'application/pdf' },
+  ];
+  rec.meta = { ...rec.meta, pdf_name_final: pdfName, date: R.date };
+  R.pdf_name = pdfName;   // in the record too, so the laptop tools can tell same-day PDFs apart
+  rec.status = 'signed';
+  await reports.put(rec);
+  await trailNote(rec.id, R.selftest ? 'signed (one-tap test)' : 'signed');
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1683,6 +1729,10 @@ async function renderDone(id) {
     kids.splice(1, 0,
       h('button', { class: 'btn block', onclick: () => flush(true) }, 'Upload now'),
       h('p', { class: 'hint', style: 'margin:6px 0 12px' }, whereItGoes(rec.data.site, rec.data.kind, rec.data.draw)));
+  }
+  // the one-tap test (card 411): the moment to swipe the app away
+  if (rec.data.selftest && rec.status !== 'filed') {
+    kids.unshift(h('div', { class: 'banner blue' }, h('strong', {}, 'Test report signed. Swipe the app away now. '), 'Leave the phone on Wi-Fi or signal; it should file with the app closed.'));
   }
   $app.replaceChildren(...kids);
 }

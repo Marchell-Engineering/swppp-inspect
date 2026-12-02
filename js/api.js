@@ -118,7 +118,7 @@ export function flushQueue(onProgress = () => {}, signal = null) {
         getReport: (id) => reports.get(id),
         putReport: (r) => reports.put(r),
         getBlob: (k) => blobs.get(k),
-        trail: (id) => U.trailFor((k) => kv.get(k), id),
+        trail: (id, always) => U.trailFor((k) => kv.get(k), id, always),
         stop: () => !!(signal && signal.aborted),
       };
       const queue = pending(await reports.all());

@@ -31,10 +31,11 @@
   }
 
   // This report's lines, or '' when it never went near the background (an on-screen upload needs no trail).
-  async function trailFor(get, id) {
+  // `always`: the one-tap test's trail goes up either way, so an upload that never left the screen reads as that.
+  async function trailFor(get, id, always) {
     try {
       const mine = ((await get(TRAIL)) || []).filter((l) => l.split(' ')[2] === String(id).slice(0, 8));
-      return mine.some((l) => / (bg|hidden)[ ,:]/.test(l)) ? mine.join('\n') + '\n' : '';
+      return mine.length && (always || mine.some((l) => / (bg|hidden)[ ,:]/.test(l))) ? mine.join('\n') + '\n' : '';
     } catch (e) {
       return '';
     }
@@ -109,7 +110,7 @@
       await io.putReport(r);
     }
     // the trail goes up with the report when the background had a hand in it (io.trail returns its text)
-    const log = io.trail && !r.upload.done.includes(TRAIL_FILE) ? await io.trail(r.id) : '';
+    const log = io.trail && !r.upload.done.includes(TRAIL_FILE) ? await io.trail(r.id, !!(r.data && r.data.selftest)) : '';
     if (log) {
       halt();
       await io.call({ action: 'file', code: io.code, report_id: r.id, name: TRAIL_FILE, kind: 'log', mime: 'text/plain', data: await (io.toBase64 || toBase64)(new Blob([log], { type: 'text/plain' })) }, 60000);

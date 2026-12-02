@@ -1,7 +1,7 @@
 // The offline layer: keeps a copy of the app on the phone so it opens with no signal. Bump VERSION with
 // every app change (tools/publish.sh does it), so phones pick up the new copy; the app then offers an
 // Update button on the sites screen, never in the middle of an inspection.
-const VERSION = 'v0.3.2-202612021021';
+const VERSION = 'v0.3.3-202612021037';
 importScripts('js/upload_core.js');   // the upload steps the app uses too (SwpppUpload)
 const CACHE = 'swppp-inspect-' + VERSION;
 const SHELL = [
@@ -17,6 +17,7 @@ const SHELL = [
   'js/history.js',
   'js/media.js',
   'js/pdf.js',
+  'js/selftest.js',
   'js/settings.js',
   'js/store.js',
   'js/upload_core.js',
@@ -119,7 +120,7 @@ async function backgroundUpload(lastChance) {
       getReport: (id) => idb('reports', 'get', id),
       putReport: (r) => idb('reports', 'put', null, r),
       getBlob: (k) => idb('blobs', 'get', k),
-      trail: (id) => U.trailFor((k) => kv('get', k), id),
+      trail: (id, always) => U.trailFor((k) => kv('get', k), id, always),
       stop: () => Date.now() - t1 > BG_BUDGET_MS,
     };
     const waiting = (await idb('reports', 'all')).filter((r) => r.status === 'signed');
