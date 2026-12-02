@@ -49,11 +49,23 @@ const rows = {
   hLineColor: () => RULE, paddingLeft: () => 2, paddingRight: () => 2, paddingTop: () => 4, paddingBottom: () => 4,
 };
 
+// card 652 (12/2): a walk written up later carries the day, times and place the inspector entered, marked so
+const ENTERED = ' (entered by the inspector)';
+const startedText = (r, tz) => dt(r.started_ms, tz) + (r.when_by_hand ? ENTERED : '');
+const finishedText = (r, tz) => dt(r.finished_ms, tz) + (r.end_ms ? ENTERED : '');
+const gpsLabel = (r) => (r.gps && r.gps.set === 'site' ? 'Location' : 'GPS at start');
+function gpsText(r) {
+  const g = r.gps;
+  if (!g) return 'no GPS fix';
+  if (g.set === 'site') return `${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}, the site's location, set by the inspector`;
+  return `${g.lat.toFixed(5)}, ${g.lon.toFixed(5)} (±${g.acc} m)`;
+}
+
 function headerBlock(r, logo) {
   const s = r.site;
   const insp = r.inspector;
   const tz = r.tz;
-  const gps = r.gps ? `${r.gps.lat.toFixed(5)}, ${r.gps.lon.toFixed(5)} (±${r.gps.acc} m)` : 'no GPS fix';
+  const gps = gpsText(r);
   return {
     columns: [
       logo ? { image: logo, width: 150 } : { text: 'Marchell Engineering', bold: true, color: BLUE, width: 150 },
@@ -66,10 +78,10 @@ function headerBlock(r, logo) {
               widths: [78, '*'],
               body: [
                 ['Inspector', `${insp.name}, ${insp.title}`],
-                ['Started', dt(r.started_ms, tz)],
-                ['Finished', dt(r.finished_ms, tz)],
+                ['Started', startedText(r, tz)],
+                ['Finished', finishedText(r, tz)],
                 ['Site', s.address || ''],
-                ['GPS at start', gps],
+                [gpsLabel(r), gps],
               ].map(([a, b]) => [{ text: a, color: MUTED }, { text: b }]),
             },
             layout: grid,
@@ -97,7 +109,7 @@ function weatherBlock(r) {
       table: {
         widths: ['*', '*', '*', '*'],
         body: [
-          ['Current conditions', 'Last rain (nearby gauges)', 'Latest daily gauge reading', '48-hour forecast'].map((t) => ({ text: t, color: MUTED, fontSize: 8 })),
+          [r.when_by_hand ? `Conditions at ${dt(f.fetched_ms, tz)}` : 'Current conditions', 'Last rain (nearby gauges)', 'Latest daily gauge reading', '48-hour forecast'].map((t) => ({ text: t, color: MUTED, fontSize: 8 })),
           [
             f.current ? `${f.current.temp}°${f.current.unit}, ${f.current.short}` : '--',
             last,
@@ -125,7 +137,7 @@ function weatherBlock(r) {
       fontSize: 8,
     });
     out.push({
-      text: `NWS gridpoint forecast (${f.office} ${f.grid}, near ${f.near}), issued ${f.issued ? dt(Date.parse(f.issued), tz) : '--'}, pulled ${dt(f.fetched_ms, tz)} by the inspector's phone. ${f.source_url}`,
+      text: `NWS gridpoint forecast (${f.office} ${f.grid}, near ${f.near}), issued ${f.issued ? dt(Date.parse(f.issued), tz) : '--'}, pulled ${dt(f.fetched_ms, tz)} by the inspector's phone${r.when_by_hand && f.fetched_ms > (r.finished_ms || r.started_ms) ? ', after the walk, when it was written up' : ''}. ${f.source_url}`,
       fontSize: 7, color: MUTED, margin: [0, 3, 0, 0],
     });
   }
@@ -530,7 +542,7 @@ function correctionBlock(r) {
 function bankHeader(r, logo) {
   const s = r.site;
   const tz = r.tz;
-  const gps = r.gps ? `${r.gps.lat.toFixed(5)}, ${r.gps.lon.toFixed(5)} (±${r.gps.acc} m)` : 'no GPS fix';
+  const gps = gpsText(r);
   const url = mapUrl(s);
   return {
     columns: [
@@ -544,10 +556,10 @@ function bankHeader(r, logo) {
               widths: [78, '*'],
               body: [
                 ['Walked by', { text: r.inspector.name }],
-                ['Started', { text: dt(r.started_ms, tz) }],
-                ['Finished', { text: dt(r.finished_ms, tz) }],
+                ['Started', { text: startedText(r, tz) }],
+                ['Finished', { text: finishedText(r, tz) }],
                 ['Site', url ? { text: s.address || '', link: url, color: BLUE, decoration: 'underline' } : { text: s.address || '' }],
-                ['GPS at start', { text: gps }],
+                [gpsLabel(r), { text: gps }],
               ].map(([a, b]) => [{ text: a, color: MUTED }, b]),
             },
             layout: grid,

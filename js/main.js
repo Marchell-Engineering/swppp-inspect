@@ -316,6 +316,7 @@ async function startInspection(site, kind = 'inspection') {
     },
     inspector: { ...cfg.inspector },
     started_ms: now,
+    opened_ms: now,   // when Start was tapped; started_ms is the walk's start, which the inspector can set (card 652)
     finished_ms: null,
     date: localDate(now, tz),
     gps: null,
@@ -346,12 +347,17 @@ async function startInspection(site, kind = 'inspection') {
   const rec = { id, site_id: site.id, status: 'draft', created_ms: now, updated_ms: now, data: R, files: [], meta: { pdf_name: site.pdf_name } };
   await reports.put(rec);
   go({ name: 'inspect', id });
-  where().then((g) => {
-    if (g && cur && cur.R.id === id) {
-      cur.R.gps = g;
-      save();
-    }
-  });
+  where().then((g) => keepFix(id, g));
+}
+
+// the phone's fix after Start. Once the inspector has put the report on the site's own point (a write-up away
+// from the site, card 652), a late fix is kept beside it, never over it.
+function keepFix(id, g) {
+  if (!g || !cur || cur.R.id !== id) return;
+  if (cur.R.gps && cur.R.gps.set === 'site') cur.R.gps_phone = g;
+  else cur.R.gps = g;
+  save();
+  if (document.getElementById('card-when')) repaint(['when']);
 }
 
 // whose vehicle (Brandon, 10/31): one tap at sign-off for an inspector set up to be asked; it feeds his bill
@@ -388,6 +394,7 @@ async function startBankWalk(site) {
     },
     inspector: { ...cfg.inspector },
     started_ms: now,
+    opened_ms: now,   // when Start was tapped; started_ms is the walk's start, which the inspector can set (card 652)
     finished_ms: null,
     date: localDate(now, tz),
     gps: null,
@@ -414,18 +421,14 @@ async function startBankWalk(site) {
   const rec = { id, site_id: site.id, status: 'draft', created_ms: now, updated_ms: now, data: R, files: [], meta: { pdf_name: site.pdf_name } };
   await reports.put(rec);
   go({ name: 'inspect', id });
-  where().then((g) => {
-    if (g && cur && cur.R.id === id) {
-      cur.R.gps = g;
-      save();
-    }
-  });
+  where().then((g) => keepFix(id, g));
   // the weather line starts from the NWS current conditions when there's signal; the walker can type over it
   if (navigator.onLine) {
     pullWeather(site, 12000).then((wx) => {
       const c = wx && wx.forecast && wx.forecast.current;
-      if (!c || !cur || cur.R.id !== id || cur.R.walk.weather) return;
+      if (!c || !cur || cur.R.id !== id || cur.R.walk.weather || cur.R.when_by_hand) return;
       cur.R.walk.weather = `${c.temp}°${c.unit}, ${c.short}`;
+      cur.R.walk.weather_auto = cur.R.walk.weather;
       save();
       // in place, so a box the walker is typing in keeps its focus
       const el = document.getElementById('walk-weather');
@@ -465,7 +468,11 @@ function applyWeather(wx) {
   R.weather = { forecast: f || null, gauges: g || null, last_rain: g ? lastRain(g.gauges) : null, last24, note };
   R.forecast_checked = !!f;
   if (f) {
-    if (!R.site_info.weather_today && f.current) R.site_info.weather_today = `${f.current.temp}°${f.current.unit}, ${f.current.short}`;
+    // a walk set by hand (written up later): the conditions now aren't the walk's, so the inspector types them
+    if (!R.site_info.weather_today && f.current && !R.when_by_hand) {
+      R.site_info.weather_today = `${f.current.temp}°${f.current.unit}, ${f.current.short}`;
+      R.site_info.weather_auto = R.site_info.weather_today;
+    }
   }
   kv.get('seen:' + site.id).then((seen) => {
     if (!cur || cur.R !== R) return;
@@ -492,13 +499,15 @@ async function renderInspect(id) {
   $app.replaceChildren(...cards().map((c) => c.build()));
   paintJump();
   // a correction keeps the weather the inspection had; today's forecast would be wrong for it
-  if (rec.data.kind !== 'bank' && !rec.data.revises && (!rec.data.weather.forecast || Date.now() - rec.data.started_ms < 5 * 60e3)) loadWeather(false);
+  if (rec.data.kind !== 'bank' && !rec.data.revises && (!rec.data.weather.forecast || Date.now() - (rec.data.opened_ms || rec.data.started_ms) < 5 * 60e3)) loadWeather(false);
 }
 
 // each card: id, jump label, build(), status() -> 'done' | 'warn' | ''
 function cards() {
   const { R } = cur;
-  const fix = R.revises ? [{ id: 'fix', label: 'Correction', build: correctionCard, status: () => (R.revision_reason.trim() ? 'done' : 'warn') }] : [];
+  const fix = R.revises ? [{ id: 'fix', label: 'Correction', build: correctionCard, status: () => (R.revision_reason.trim() ? 'done' : 'warn') }]
+    // a draft (not a correction): the walk's day, times and place, which the inspector can set (card 652)
+    : [{ id: 'when', label: 'When', build: whenCard, status: () => (R.when_by_hand || (R.gps && R.gps.set === 'site') ? 'done' : '') }];
   if (R.kind === 'bank' && isLoose(R)) {
     // Brandon's own walks (11/17): one place to dump notes, a record button, the draw's items for reference
     return [
@@ -628,6 +637,101 @@ function cell(k, v) {
   return h('div', { class: 'cell' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v));
 }
 
+// --- when and where (Brandon, 12/2, card 652) ------------------------------------------------------
+// Blake: "It won't let me change it even before I submit the report... It just auto populates the current
+// date and time and weather and I can't edit it." Brandon: he needs to edit the start and end time and set the
+// coordinates to the job, for a report he writes up after he gets home. A draft only: a correction keeps what
+// was signed. The Start tap stays in R.opened_ms and the signing time in signature.signed_ms, so the record
+// still shows when it was written up; the PDF marks the times and the place as entered by the inspector.
+
+const hhmm = (ms, tz) => (ms ? new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms)) : '');
+
+// a day and a clock time at the site, as ms
+function siteMs(date, time, tz) {
+  const [y, m, d] = date.split('-').map(Number);
+  const [hh, mm] = time.split(':').map(Number);
+  const want = Date.UTC(y, m - 1, d, hh, mm);
+  let ms = want;
+  for (let i = 0; i < 2; i++) {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+    ms += want - Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute);
+  }
+  return ms;
+}
+
+// the one place the walk's day and times change; everything that hangs on them follows. Returns a reason when
+// the times don't work (later than now, or the finish not after the start), and changes nothing then.
+async function setWhen({ date, start, end }) {
+  const { R } = cur;
+  const tz = R.tz;
+  const day = date || R.date;
+  const s = siteMs(day, start || hhmm(R.started_ms, tz), tz);
+  const endTime = end === undefined ? (R.end_ms ? hhmm(R.end_ms, tz) : '') : end;
+  const e = endTime ? siteMs(day, endTime, tz) : null;
+  const now = Date.now();
+  if (s > now) return "The start can't be later than now.";
+  if (e !== null && e > now) return "The finish can't be later than now.";
+  if (e !== null && e <= s) return 'The finish has to be after the start.';
+  if (!R.opened_ms) R.opened_ms = R.started_ms;
+  R.started_ms = s;
+  R.date = day;
+  R.end_ms = e;
+  R.when_by_hand = true;
+  // the weather filled in at Start is the write-up's, not the walk's: cleared, so it gets typed
+  if (R.site_info && R.site_info.weather_auto && R.site_info.weather_today === R.site_info.weather_auto) R.site_info.weather_today = '';
+  if (R.walk && R.walk.weather_auto && R.walk.weather === R.walk.weather_auto) R.walk.weather = '';
+  // the type and the rain event line, from the storms on record at the walk's time
+  if (R.kind !== 'bank') reclassify();
+  // due dates count from the walk's day; a fixed date can't be after it; sample times move to that day
+  for (const x of R.items || []) if (!x.added_rev) x.due = addDays(R.date, x.priority_days);
+  for (const x of R.carried || []) if (x.closed_on && x.closed_on > R.date) x.closed_on = R.date;
+  if (R.sampling) for (const x of [...R.sampling.readings, ...R.sampling.grabs]) if (x.time_ms) x.time_ms = siteMs(R.date, hhmm(x.time_ms, tz), tz);
+  // whose vehicle: a carried answer came from that day's other report, so it follows the day
+  if (R.vehicle_from) { R.vehicle = null; delete R.vehicle_from; }
+  if (!R.vehicle) await sameDayVehicle(R);
+  save();
+  return '';
+}
+
+function whenCard() {
+  const { R } = cur;
+  const tz = R.tz;
+  const today = localDate(Date.now(), tz);
+  const set = async (patch) => {
+    const why = await setWhen(patch);
+    if (why) toast(why, 4000);
+    if (!cur || cur.R !== R) return;
+    // not the Sign card: a signature already drawn stays put
+    repaint(['when', 'wx', 'type', 'general', 'site', 'carried', 'items', 'sampling', 'visit', ...TYPE_SECTIONS]);
+  };
+  const g = R.gps;
+  const site = R.site || {};
+  const hasPoint = typeof site.lat === 'number' && typeof site.lon === 'number';
+  const away = g && g.set !== 'site' && hasPoint ? metres(site, g) : null;
+  const where = !g ? 'No GPS fix yet.'
+    : g.set === 'site' ? `The site's location (${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}), set by you.`
+      : `Phone GPS at Start: ${g.lat.toFixed(5)}, ${g.lon.toFixed(5)} (±${g.acc} m)${away === null ? '' : away > NEAR_SITE_M ? `, ${Math.round(away / 1609.34)} mi from the site` : ', at the site'}.`;
+  return card('when', 'When and where',
+    h('p', { class: 'hint', style: 'margin-top:0' }, R.when_by_hand
+      ? 'Set by hand. The PDF marks these as entered by you.'
+      : 'Filled in when you tapped Start. Writing it up later? Put in the day and the times you were on site.'),
+    field('Date', h('input', { type: 'date', value: R.date, max: today, onchange: (e) => (e.target.value ? set({ date: e.target.value }) : repaint(['when'])) })),
+    h('div', { class: 'row' },
+      h('div', { class: 'grow' }, field('Started', h('input', { type: 'time', value: hhmm(R.started_ms, tz), onchange: (e) => (e.target.value ? set({ start: e.target.value }) : repaint(['when'])) }))),
+      h('div', { class: 'grow' }, field('Finished', h('input', { type: 'time', value: R.end_ms ? hhmm(R.end_ms, tz) : '', onchange: (e) => set({ end: e.target.value || '' }) })))),
+    R.end_ms ? null : h('p', { class: 'hint' }, R.date === today ? 'Finished left blank: the time you sign.' : 'Put in the time you finished on site.'),
+    h('p', { class: 'sub' }, where),
+    g && g.set === 'site'
+      ? h('button', { class: 'btn sm ghost', style: 'padding-left:0', onclick: () => { R.gps = R.gps_phone || null; delete R.gps_phone; save(); repaint(['when']); } }, "Use the phone's GPS instead")
+      : hasPoint ? h('button', { class: 'btn sm', onclick: () => {
+        R.gps_phone = R.gps;
+        R.gps = { lat: site.lat, lon: site.lon, acc: null, set: 'site', at: Date.now() };
+        save();
+        repaint(['when']);
+      } }, "Use the site's location") : null);
+}
+
 // --- inspection type -----------------------------------------------------------------------------
 
 // The type is worked out from the forecast and the storms seen (weather.js classify); the inspector only
@@ -698,7 +802,8 @@ function typeCard() {
 
 function carriedCard() {
   const { R } = cur;
-  const today = localDate(Date.now(), R.tz);
+  // the walk's day (a write-up can be later); a correction keeps today's, as before
+  const today = R.revises ? localDate(Date.now(), R.tz) : R.date;
   return card('carried', 'Open items from before',
     h('p', { class: 'hint', style: 'margin-top:0' }, 'Check each one. Mark it fixed only if you saw the fix on site.'),
     R.carried.map((x) => {
@@ -836,7 +941,7 @@ function siteCard() {
     field('Current construction activities', h('textarea', { value: si.activities, oninput: bind('activities') }), true),
     field('Approximate area of site exposed (acres)', h('input', { type: 'number', inputmode: 'decimal', step: '0.1', min: '0', value: si.area, oninput: bind('area') })),
     field('Activities completed since the last inspection', h('textarea', { value: si.completed, oninput: bind('completed') }), true),
-    field('General weather conditions today', h('input', { type: 'text', value: si.weather_today, oninput: bind('weather_today') })),
+    field(R.when_by_hand ? 'General weather conditions on the walk' : 'General weather conditions today', h('input', { type: 'text', value: si.weather_today, oninput: bind('weather_today') })),
     field('On-site rain gauge reading (inches)', h('input', { type: 'number', inputmode: 'decimal', step: '0.01', min: '0', value: si.gauge_in, oninput: bind('gauge_in') }),
       false, h('p', { class: 'hint' }, 'Read the gauge on site and log it. 0.5" or more over a QPE means a post-storm inspection is owed within 96 hours after it ends.')),
     field('Rain event: start, end and length of the QPE', h('textarea', { value: si.event, oninput: (e) => { si.event = e.target.value; si.event_auto = false; save(); } }), true,
@@ -896,7 +1001,7 @@ function samplingCard() {
         h('div', { class: 'grow' }, field('Time', h('input', { type: 'time', value: timeOf(x.time_ms), onchange: (e) => { x.time_ms = atTime(e.target.value); save(); } })))),
       nal(x) ? h('div', { class: 'banner red', style: 'margin:6px 0' }, 'Over the numeric action level (pH 6.5 to 8.5, turbidity 250 NTU). Tell Brandon today: the result goes in SMARTS within 10 days.') : null,
       h('button', { class: 'btn sm ghost danger', onclick: () => { sm.readings.splice(i, 1); save(); repaint(['sampling']); } }, 'Remove reading'))),
-    h('button', { class: 'btn sm', onclick: () => { sm.readings.push({ location: '', ph: '', ntu: '', time_ms: Date.now() }); save(); repaint(['sampling']); } }, '+ Add a reading'),
+    h('button', { class: 'btn sm', onclick: () => { sm.readings.push({ location: '', ph: '', ntu: '', time_ms: R.when_by_hand ? R.started_ms : Date.now() }); save(); repaint(['sampling']); } }, '+ Add a reading'),
     h('h3', {}, 'Grab samples for the lab'),
     sm.grabs.map((x, i) => h('div', { class: 'item' },
       field('Discharge location', h('input', { type: 'text', value: x.location, oninput: (e) => { x.location = e.target.value; save(); } })),
@@ -904,7 +1009,7 @@ function samplingCard() {
         h('div', { class: 'grow' }, field('Sample type', h('input', { type: 'text', value: x.type, oninput: (e) => { x.type = e.target.value; save(); } }))),
         h('div', { class: 'grow' }, field('Time', h('input', { type: 'time', value: timeOf(x.time_ms), onchange: (e) => { x.time_ms = atTime(e.target.value); save(); } })))),
       h('button', { class: 'btn sm ghost danger', onclick: () => { sm.grabs.splice(i, 1); save(); repaint(['sampling']); } }, 'Remove'))),
-    h('button', { class: 'btn sm', onclick: () => { sm.grabs.push({ location: '', type: '', time_ms: Date.now() }); save(); repaint(['sampling']); } }, '+ Add a grab sample'),
+    h('button', { class: 'btn sm', onclick: () => { sm.grabs.push({ location: '', type: '', time_ms: R.when_by_hand ? R.started_ms : Date.now() }); save(); repaint(['sampling']); } }, '+ Add a grab sample'),
     field('Sampling notes', h('textarea', { value: sm.notes, oninput: bind('notes') }), true));
 }
 
@@ -1349,6 +1454,8 @@ function missingAll() {
   const { R } = cur;
   const m = [];
   if (R.revises && !R.revision_reason.trim()) m.push(['fix', 'Say what the correction changes and why']);
+  // a walk on an earlier day: blank would make it finish when signed, a day or more later
+  if (!R.revises && !R.end_ms && R.date !== localDate(Date.now(), R.tz)) m.push(['when', 'When and where: the time you finished']);
   if (R.kind === 'bank' && isLoose(R)) {
     // only that something was written or said: the draw items and the boxes are optional on this form
     if (!R.walk.dump.trim() && !(R.voice || []).length) m.push(['notes', 'Write or record your notes']);
@@ -1473,10 +1580,13 @@ async function finish(btn) {
       const wx = await pullWeather(cur.site, 10000).catch(() => null);
       if (wx && wx.forecast) applyWeather(wx);
     }
-    R.finished_ms = Date.now();
+    // Finished is the end the inspector typed (a write-up after the walk, card 652), else now; the signature keeps
+    // the real signing time, so the record shows when it was written up
+    const signedMs = Date.now();
+    R.finished_ms = R.end_ms || signedMs;
     // a QSP's correction of a delegate's report is signed by the QSP; the delegate stays the inspector (Brandon 11/20)
     const signer = R.corrected_by || R.inspector;
-    R.signature = { signed_ms: R.finished_ms, name: signer.name, title: signer.title, cert: signer.cert || '' };
+    R.signature = { signed_ms: signedMs, name: signer.name, title: signer.title, cert: signer.cert || '' };
     // photo order in the PDF: open items, new items, problems (a bank walk's billed items, in draw order), then the site
     const billedOrder = (p) => (R.billed || []).findIndex((x) => 'billed:' + x.id === p.ref);
     const rank = (p) => ({ carried: 0, item: 1, q: 2, billed: 2, site: 3 }[p.ref.split(':')[0]] ?? 4);
