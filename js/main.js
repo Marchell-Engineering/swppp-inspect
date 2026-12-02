@@ -260,6 +260,9 @@ async function renderHome() {
   });
   out.push(h('p', { class: 'hint', style: 'text-align:center' },
     `Signed in as ${cfg.inspector.name}, ${cfg.inspector.title} · v${APP_VERSION} `, signOut));
+  // a late refresh (the config sync on open) can finish after a Start tap has opened a form: it leaves the form be
+  // rather than painting the sites over it (12/2, 0.3.5)
+  if (view.name !== 'home') return;
   $app.replaceChildren(...out);
 }
 
@@ -686,6 +689,7 @@ function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, 350);
   paintJump();
+  if (cur.refreshFinish) cur.refreshFinish();
 }
 
 function saveNow() {
@@ -1593,6 +1597,26 @@ function creekCards(fix) {
   return list;
 }
 
+// a short answer that can still run long (a photo point, a caption, a place): it wraps and grows to fit
+// what is typed, so the whole of it shows; Enter doesn't start a new line (12/2, Astra B8)
+const fit = (el) => {
+  if (!el.isConnected) return;
+  el.style.height = 'auto';
+  el.style.height = el.scrollHeight + (el.offsetHeight - el.clientHeight) + 'px';
+};
+function fitText(value, placeholder, oninput) {
+  const el = h('textarea', { class: 'fit', rows: 1, value: value || '', placeholder: placeholder || null,
+    onkeydown: (e) => { if (e.key === 'Enter') e.preventDefault(); },
+    oninput: (e) => {
+      if (/\n/.test(e.target.value)) e.target.value = e.target.value.replace(/\s*\n+\s*/g, ' ');
+      fit(e.target);
+      oninput(e);
+    } });
+  requestAnimationFrame(() => fit(el));
+  return el;
+}
+addEventListener('resize', () => document.querySelectorAll('textarea.fit').forEach(fit));
+
 // a Yes / No pair; `then` runs after the answer is kept
 function yesNo(value, set, then, labels = ['Yes', 'No'], tones = ['', '']) {
   return h('div', { class: 'seg' },
@@ -1638,7 +1662,7 @@ function creekPointCard(pt) {
       h('a', { href: `https://www.google.com/maps/search/?api=1&query=${last.lat},${last.lon}`, target: '_blank', rel: 'noopener', class: 'maplink' }, `${last.lat.toFixed(5)}, ${last.lon.toFixed(5)}`), '. Stand in the same spot.')
     : h('p', { class: 'hint' }, 'Say where you stand, so each log takes its photo from the same spot.');
   return card(pt.id, `${pt.label} (${pt.where})`,
-    field('Photo point', h('input', { type: 'text', value: p.where, placeholder: 'e.g. top of bank at the oak, looking downstream', oninput: (e) => { p.where = e.target.value; save(); } }), true, spot),
+    field('Photo point', fitText(p.where, 'e.g. top of bank at the oak, looking downstream', (e) => { p.where = e.target.value; save(); }), true, spot),
     OBS.map((o) => {
       const el = h('div', { class: 'q', id: `q-${pt.id}-${o.id}` },
         h('div', { class: 'text' }, o[pt.id]),
@@ -1687,7 +1711,7 @@ function creekIncidentCard() {
           ct && ct.phone ? h('a', { class: 'btn sm', href: 'tel:' + ct.phone.replace(/[^\d+]/g, '') }, 'Call ' + ct.phone) : null)),
       field('What you saw', h('textarea', { value: i.what, placeholder: 'e.g. Brown plume from the toe of the rock, about 30 ft downstream', oninput: bind('what') })),
       h('div', { style: 'width:130px' }, field('When', h('input', { type: 'time', value: i.time, onchange: (e) => { i.time = e.target.value; save(); } }))),
-      field('Where', h('input', { type: 'text', value: i.where, oninput: bind('where') })),
+      field('Where', fitText(i.where, '', bind('where'))),
       field('What was done about it', h('textarea', { value: i.done, placeholder: 'e.g. Called Brandon at 10:20; the contractor stopped the excavator and added fiber rolls', oninput: bind('done') })),
     ] : null);
 }
@@ -1704,14 +1728,14 @@ function creekDiversionCard() {
   if (c.diversion === 'yes') {
     const corr = h('textarea', { value: d.corrective, oninput: bind('corrective') });
     kids.push(
-      field('Where it is', h('input', { type: 'text', value: d.where, placeholder: 'e.g. sandbag dam at the upstream end of the work, pump in the toe excavation', oninput: bind('where') })),
-      field('Where it discharges', h('input', { type: 'text', value: d.discharge, placeholder: 'e.g. back to the creek 60 ft below the work, through a filter bag', oninput: bind('discharge') })),
+      field('Where it is', fitText(d.where, 'e.g. sandbag dam at the upstream end of the work, pump in the toe excavation', bind('where'))),
+      field('Where it discharges', fitText(d.discharge, 'e.g. back to the creek 60 ft below the work, through a filter bag', bind('discharge'))),
       h('div', { class: 'row' },
         h('div', { class: 'grow' }, field('In use from', h('input', { type: 'time', value: d.start, onchange: (e) => { d.start = e.target.value; save(); } }), true)),
         h('div', { class: 'grow' }, field('to', h('input', { type: 'time', value: d.end, onchange: (e) => { d.end = e.target.value; save(); } }), true))),
       h('p', { class: 'hint', style: 'margin-top:-4px' }, 'Blank start: in place when you got there. Blank end: still running when you signed.'),
       field('Estimated volume discharged today (gallons)', h('input', { type: 'number', inputmode: 'decimal', min: '0', step: '1', value: d.volume_gal, oninput: bind('volume_gal') })),
-      field('How you estimated it', h('input', { type: 'text', value: d.volume_how, placeholder: 'e.g. 2-inch pump, about 100 gpm, ran 3 hours', oninput: bind('volume_how') })),
+      field('How you estimated it', fitText(d.volume_how, 'e.g. 2-inch pump, about 100 gpm, ran 3 hours', bind('volume_how'))),
       h('h3', {}, 'Readings'),
       h('p', { class: 'hint', style: 'margin-top:0' }, 'Turbidity (NTU) or settleable solids (mL/L), upstream, downstream and at the discharge.'),
       d.readings.map((x, i) => h('div', { class: 'item' },
@@ -1766,7 +1790,7 @@ function creekPhotoWidget(ref, caption) {
         h('div', { class: 'grow' },
           h('div', { class: 'sub' }, `${p.pid || photoId(R, p, start)} · ${shortTime(p.taken_ms, R.tz)}`),
           h('div', { class: 'sub' + (p.gps ? '' : ' warn') }, p.gps ? `${p.gps.lat.toFixed(5)}, ${p.gps.lon.toFixed(5)}` : 'No GPS recorded'),
-          h('input', { type: 'text', value: p.desc || '', placeholder: 'What it shows (required)', oninput: (e) => { p.desc = e.target.value; save(); } }))));
+          fitText(p.desc, 'What it shows (required)', (e) => { p.desc = e.target.value; save(); }))));
     }
     const add = h('button', { class: 'btn sm' }, mine.length ? '+ Photo' : '+ Add photo');
     add.addEventListener('click', () => pickPhotos(ref, caption, draw));
@@ -1864,14 +1888,24 @@ function finishCard() {
   // a QSP's correction of a delegate's report is signed by the QSP (Brandon, 11/20)
   const ins = R.corrected_by || R.inspector;
   let banner = missingBanner();
-  const el = card('finish', 'Sign & finish',
-    banner,
-    asksVehicle(R) ? vehiclePick(() => {
+  let shown = missingAll().map((x) => x[1]).join('|');
+  // the list and the button follow each answer as it is saved (save() calls this), not only on "Check again":
+  // a No on the last question takes it off the list, and a signature drawn first lets Sign go (12/2, Astra B7)
+  const refresh = () => {
+    if (!banner.isConnected) return;
+    const now = missingAll().map((x) => x[1]).join('|');
+    if (now !== shown) {
       const fresh = missingBanner();
       banner.replaceWith(fresh);
       banner = fresh;
-      btn.disabled = !cur.pad || cur.pad.isEmpty() || missingAll().length > 0;
-    }) : null,
+      shown = now;
+    }
+    btn.disabled = !cur.pad || cur.pad.isEmpty() || missingAll().length > 0;
+  };
+  cur.refreshFinish = refresh;
+  const el = card('finish', 'Sign & finish',
+    banner,
+    asksVehicle(R) ? vehiclePick(refresh) : null,
     // a bank walk isn't a QSP job: the walker's name only, no QSP title or certificate
     R.kind === 'bank'
       ? h('p', { style: 'margin:12px 0 4px' }, h('strong', {}, ins.name))

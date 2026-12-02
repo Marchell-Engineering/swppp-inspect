@@ -21,6 +21,11 @@ const day = (iso) => {
   const [y, m, d] = iso.split('-').map(Number);
   return `${m}/${d}`;
 };
+// '2026-12-02' -> 'Dec 2, 2026', the style the header and the photos print
+const longDay = (iso) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+};
 const inches = (v) => (v === null || v === undefined || v === '' ? '--' : `${Number(v).toFixed(2)}"`);
 
 function bar(text, level = 1) {
@@ -770,7 +775,7 @@ function creekToday(r) {
       ['Project', [cr.project, s.wdid ? `WDID ${s.wdid}` : ''].filter(Boolean).join(', ')],
       ['Construction activity', c.activity],
       ['In-water work', yn(c.in_water)],
-      [`Water in ${cr.water || 'the creek'} at the work`, c.water === 'no' ? { text: 'No. The channel was dry; there was no surface water to monitor.', bold: true } : { text: yn(c.water), bold: true }],
+      [`Water in ${cr.water || 'the creek'} at the work`, c.water === 'no' ? 'No. The channel was dry; there was no surface water to monitor.' : yn(c.water)],
     ]),
   ];
 }
@@ -803,7 +808,7 @@ function creekPoints(r, photoNumbers) {
       layout: grid,
       fontSize: 8.5,
     },
-    { text: 'Downstream is read against upstream. A Yes says what the monitor saw.', fontSize: 7.5, color: MUTED, margin: [0, 3, 0, 0] },
+    { text: 'The downstream answers compare the creek below the work with the creek above it. Each Yes is followed by what the inspector saw.', fontSize: 7.5, color: MUTED, margin: [0, 3, 0, 0] },
     bar('Monitoring Through the Day'),
     {
       table: {
@@ -824,11 +829,11 @@ function creekDiversion(r) {
     out.push({ text: 'None in use.', bold: true });
     return out;
   }
-  const span = d.start || d.end ? `${d.start ? clock(d.start) : 'in place on arrival'} to ${d.end ? clock(d.end) : 'still running when the log was signed'}` : 'in place on arrival, still running when the log was signed';
+  const span = `${d.start ? clock(d.start) : 'In place on arrival'}${d.end ? ` to ${clock(d.end)}` : ', still running at sign-off'}`;
   out.push(kvRows([
     ['Where it is', d.where],
     ['Where it discharges', d.discharge],
-    ['In use', `${day(r.date)}, ${span}`],
+    ['In use', span],
     ['Estimated volume discharged', d.volume_gal === '' || d.volume_gal === null ? '' : `${Number(d.volume_gal).toLocaleString('en-US')} gallons (${d.volume_how})`],
     ['Corrective measures for changes in turbidity', d.corrective],
   ]));
@@ -877,6 +882,12 @@ async function creekPhotoBlocks(r, loadPhoto) {
   const tz = r.tz;
   const numbers = {};
   const label = { 'creek:up': 'Upstream', 'creek:down': 'Downstream' };
+  // the photo point as the inspector described it, so the caption says where the photo was taken from
+  const point = (p) => {
+    if (!label[p.ref]) return 'Other photo';
+    const w = (((r.creek || {}).points || {})[p.ref.split(':')[1]] || {}).where;
+    return w ? `${label[p.ref]} photo point: ${w}` : `${label[p.ref]} photo point`;
+  };
   const cells = [];
   for (const [i, p] of r.photos.entries()) {
     const n = i + 1;
@@ -886,7 +897,8 @@ async function creekPhotoBlocks(r, loadPhoto) {
     cells.push({
       stack: [
         url ? { image: url, fit: [250, 190], alignment: 'center' } : { text: '(photo missing)', color: RED },
-        { text: [{ text: `Photo ${n}  `, bold: true }, { text: p.pid || '', bold: true, color: BLUE }, `  ${label[p.ref] || 'Other'}`], fontSize: 8, margin: [0, 3, 0, 0] },
+        { text: [{ text: `Photo ${n}  `, bold: true }, { text: p.pid || '', bold: true, color: BLUE }], fontSize: 8, margin: [0, 3, 0, 0] },
+        { text: point(p), fontSize: 8 },
         { text: p.desc || '', fontSize: 8 },
         { text: `${fmtLocal(p.taken_ms, tz, { weekday: undefined, year: 'numeric' })} · ${p.gps ? `${p.gps.lat.toFixed(5)}, ${p.gps.lon.toFixed(5)}` : 'no GPS recorded'}`, fontSize: 7.5, color: MUTED },
       ],
@@ -899,7 +911,7 @@ async function creekPhotoBlocks(r, loadPhoto) {
   return {
     blocks: [
       bar('Photos', 2),
-      { text: 'Each photo: its identifier, the photo point, what it shows, the date and time it was taken, and its latitude and longitude in decimal degrees (from the photo, else the phone at the time).', fontSize: 7.5, color: MUTED, margin: [0, 0, 0, 6] },
+      { text: 'Each photo: its identifier, its photo point, what it shows, the date and time it was taken, and its latitude and longitude in decimal degrees. The position comes from the photo, else from the phone when the photo was taken; with neither, the photo says "no GPS recorded".', fontSize: 7.5, color: MUTED, margin: [0, 0, 0, 6] },
       { table: { widths: ['*', '*'], body, dontBreakRows: true }, layout: 'noBorders' },
     ],
     numbers,
@@ -908,7 +920,7 @@ async function creekPhotoBlocks(r, loadPhoto) {
 
 async function buildCreekPdf(r, { logo, sig, loadPhoto }) {
   const cr = r.site.creek || {};
-  const footerText = `${r.site.name} - Creek Monitoring Log - ${r.date}${r.revision ? ` - Rev ${r.revision}` : ''}`;
+  const footerText = `${r.site.name} - Creek Water Quality Monitoring Log - ${longDay(r.date)}${r.revision ? ` - Rev ${r.revision}` : ''}`;
   const photos = await creekPhotoBlocks(r, loadPhoto);
   const c = r.creek;
   const dd = {
@@ -919,13 +931,14 @@ async function buildCreekPdf(r, { logo, sig, loadPhoto }) {
     defaultStyle: { fontSize: 9, color: INK, lineHeight: 1.12 },
     info: { title: footerText, author: r.inspector.name, subject: 'Creek water quality monitoring log', creator: 'Marchell SWPPP Inspect' },
     footer: (page, pages) => ({
-      columns: [{ text: footerText, alignment: 'left' }, { text: `Page ${page} of ${pages}`, alignment: 'right' }],
+      // the long title takes the width it needs, so the date stays on one line (12/2, 0.3.5)
+      columns: [{ text: footerText, alignment: 'left', width: '*' }, { text: `Page ${page} of ${pages}`, alignment: 'right', width: 'auto' }],
       fontSize: 7.5, color: MUTED, margin: [40, 14, 40, 0],
     }),
     content: [
       headerBlock(r, logo),
       { text: `Creek Water Quality Monitoring Log${r.revision ? ` (Revision ${r.revision})` : ''}`, alignment: 'center', bold: true, fontSize: 15, color: BLUE, margin: [0, 12, 0, 0] },
-      cr.basis ? { text: `${cr.water ? cr.water + '. ' : ''}Daily field log of the monitoring under ${cr.basis}.`, alignment: 'center', fontSize: 8, color: MUTED, margin: [0, 2, 0, 0] } : '',
+      cr.basis ? { text: `Daily field log of the ${cr.water ? cr.water + ' ' : ''}monitoring called for in ${cr.basis}.`, alignment: 'center', fontSize: 8, color: MUTED, margin: [0, 2, 0, 0] } : '',
       ...creekToday(r),
       ...creekPoints(r, photos.numbers),
       ...creekIncident(r),

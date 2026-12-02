@@ -14,7 +14,7 @@
 // what is looked for at each photo point; a Yes asks what was seen. Downstream is read against upstream, which is
 // how an increase in turbidity shows.
 export const OBS = [
-  { id: 'turbid', up: 'Is the water cloudy, or is there a sediment plume?', down: 'Is the water cloudier than upstream, or is there a sediment plume?', short: 'Cloudy water or a sediment plume' },
+  { id: 'turbid', up: 'Is the water cloudy, or is there a sediment plume?', down: 'Is the water cloudier than upstream, or is there a sediment plume?', short: 'Cloudy water or a sediment plume (downstream: cloudier than upstream)' },
   { id: 'sheen', up: 'An oil or fuel sheen on the water?', down: 'An oil or fuel sheen on the water?', short: 'Oil or fuel sheen' },
   { id: 'material', up: 'Concrete, trash or other construction material in the water?', down: 'Concrete, trash or other construction material in the water?', short: 'Concrete, trash or construction material' },
 ];

@@ -143,6 +143,7 @@ input[type=text], input[type=number], input[type=date], input[type=time], input[
   border: 1px solid #c9cfdb; background: #fff;
 }
 textarea { min-height: 76px; resize: vertical; }
+textarea.fit { min-height: var(--tap); resize: none; overflow: hidden; line-height: 1.35; }
 input:focus, textarea:focus, select:focus { outline: 2px solid var(--blue-2); outline-offset: 0; border-color: var(--blue-2); }
 .picks { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .picks button { min-height: 34px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); font-size: 13px; }
@@ -248,7 +249,7 @@ textarea.dump { min-height: 220px; }
 .pdesc { display: flex; gap: 10px; align-items: flex-start; margin-top: 8px; }
 .pdesc .thumb { flex: none; }
 .pdesc .sub { font-size: 13px; }
-.pdesc input { margin-top: 4px; }
+.pdesc input, .pdesc textarea { margin-top: 4px; }
 .sub.warn { color: var(--red); }
 
 /* a billed line's progress: the share of its budget billed to date (11/17) */
