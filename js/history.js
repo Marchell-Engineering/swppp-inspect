@@ -16,6 +16,7 @@ const shortDate = (ms, tz) => fmtLocal(ms, tz, { weekday: 'short', hour: undefin
 export function historyTitle(r) {
   if (r.kind === 'missed') return 'Not conducted';
   if (r.kind === 'bank') return r.pr ? `PR#${r.pr} walk` : 'Bank walk';
+  if (r.kind === 'creek') return r.water === 'no' ? 'Creek log, dry' : 'Creek log';
   const words = (r.types || []).map((id) => (TYPES.find((t) => t.id === id) || { label: id }).label);
   return words.join(', ') || 'Inspection';
 }

@@ -244,6 +244,13 @@ textarea.dump { min-height: 220px; }
 .btn.rec-on { background: var(--red); color: #fff; border-color: var(--red); }
 .hint.warn { color: var(--red); }
 
+/* a creek log's photo: the picture, its identifier, time and position, and a line on what it shows (12/2) */
+.pdesc { display: flex; gap: 10px; align-items: flex-start; margin-top: 8px; }
+.pdesc .thumb { flex: none; }
+.pdesc .sub { font-size: 13px; }
+.pdesc input { margin-top: 4px; }
+.sub.warn { color: var(--red); }
+
 /* a billed line's progress: the share of its budget billed to date (11/17) */
 .prog { margin-top: 6px; }
 .prog .bar { height: 6px; border-radius: 3px; background: var(--bg); overflow: hidden; }

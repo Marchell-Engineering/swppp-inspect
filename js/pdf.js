@@ -1,4 +1,5 @@
-// The report PDF, made on the phone at signing (pdfmake, bundled in vendor/). Section order follows the
+// The report PDF, made on the phone at signing (pdfmake, bundled in vendor/). A bank walk's notes and a creek
+// monitoring log have their own builders below. Section order follows the
 // ComplianceGo "CA SWPPP" report Bechtel is used to: header, weather, permit, inspection type, the
 // checklist, site information, sampling, action items and the signature; then the photos and the gauge
 // history behind it.
@@ -7,6 +8,7 @@ import { TYPES, ANSWER_LABEL, NAL, MISSED_REASONS, shownSections, shownQuestions
 import { fmtLocal, typeReasons } from './weather.js';
 import { SEEN_LABEL, NOTES, money, mapUrl, isLoose, seenGood } from './bank.js';
 import { fmtSecs } from './voice.js';
+import { OBS, POINTS, READ_KINDS, READ_AT, clock } from './creek.js';
 
 const BLUE = '#24408e';
 const INK = '#1b1f2a';
@@ -751,10 +753,203 @@ async function buildBankPdf(r, { logo, sig, loadPhoto }) {
   });
 }
 
+// ---------------------------------------------------------------------------------------------
+// The creek water quality monitoring log (Brandon, 12/2): what the monitor saw, upstream against downstream, any
+// diversion or dewatering with its readings, any discharge; then the photos, each with its identifier, date and time,
+// description and position (Order Att. B IV.B). No limit and no pass or fail: those are Brandon's calls.
+
+const yn = (v) => (v === 'yes' ? 'Yes' : v === 'no' ? 'No' : '--');
+
+function creekToday(r) {
+  const c = r.creek;
+  const s = r.site;
+  const cr = s.creek || {};
+  return [
+    bar('Today'),
+    kvRows([
+      ['Project', [cr.project, s.wdid ? `WDID ${s.wdid}` : ''].filter(Boolean).join(', ')],
+      ['Construction activity', c.activity],
+      ['In-water work', yn(c.in_water)],
+      [`Water in ${cr.water || 'the creek'} at the work`, c.water === 'no' ? { text: 'No. The channel was dry; there was no surface water to monitor.', bold: true } : { text: yn(c.water), bold: true }],
+    ]),
+  ];
+}
+
+function creekPoints(r, photoNumbers) {
+  const c = r.creek;
+  if (c.water !== 'yes') return [];
+  const cell = (pt, o) => {
+    const p = c.points[pt.id];
+    const v = p[o.id];
+    return v === 'yes'
+      ? { text: [{ text: 'Yes. ', bold: true, color: RED }, p.notes[o.id] || ''] }
+      : { text: yn(v) };
+  };
+  const nums = (id) => (photoNumbers[id] || []).map((n) => `Photo ${n}`).join(', ');
+  return [
+    bar('Visual Monitoring'),
+    {
+      table: {
+        headerRows: 1,
+        widths: [120, '*', '*'],
+        body: [
+          ['', ...POINTS.map((pt) => `${pt.label} (${pt.where})`)].map((t) => ({ text: t, color: MUTED, fontSize: 8 })),
+          [{ text: 'Photo point', color: MUTED }, ...POINTS.map((pt) => ({ text: c.points[pt.id].where || '--' }))],
+          ...OBS.map((o) => [{ text: o.short, color: MUTED }, ...POINTS.map((pt) => cell(pt, o))]),
+          [{ text: 'Photos', color: MUTED }, ...POINTS.map((pt) => ({ text: nums(pt.id) || '--', fontSize: 8 }))],
+        ],
+        dontBreakRows: true,
+      },
+      layout: grid,
+      fontSize: 8.5,
+    },
+    { text: 'Downstream is read against upstream. A Yes says what the monitor saw.', fontSize: 7.5, color: MUTED, margin: [0, 3, 0, 0] },
+    bar('Monitoring Through the Day'),
+    {
+      table: {
+        widths: [60, '*'],
+        body: c.log.filter((x) => x.text.trim()).slice().sort((a, b) => (a.time || '').localeCompare(b.time || ''))
+          .map((x) => [{ text: clock(x.time) || '--', bold: true }, { text: x.text.trim() }]),
+      },
+      layout: rows,
+    },
+  ];
+}
+
+function creekDiversion(r) {
+  const c = r.creek;
+  const d = c.div;
+  const out = [bar('Diversion or Dewatering')];
+  if (c.diversion !== 'yes') {
+    out.push({ text: 'None in use.', bold: true });
+    return out;
+  }
+  const span = d.start || d.end ? `${d.start ? clock(d.start) : 'in place on arrival'} to ${d.end ? clock(d.end) : 'still running when the log was signed'}` : 'in place on arrival, still running when the log was signed';
+  out.push(kvRows([
+    ['Where it is', d.where],
+    ['Where it discharges', d.discharge],
+    ['In use', `${day(r.date)}, ${span}`],
+    ['Estimated volume discharged', d.volume_gal === '' || d.volume_gal === null ? '' : `${Number(d.volume_gal).toLocaleString('en-US')} gallons (${d.volume_how})`],
+    ['Corrective measures for changes in turbidity', d.corrective],
+  ]));
+  const kind = (id) => READ_KINDS.find((k) => k.id === id) || READ_KINDS[0];
+  out.push({ text: 'Readings', bold: true, margin: [0, 8, 0, 2] });
+  out.push({
+    table: {
+      headerRows: 1,
+      widths: [60, 90, 120, '*'],
+      body: [
+        ['Time', 'Where', 'Measure', 'Reading'].map((t) => ({ text: t, color: MUTED, fontSize: 8 })),
+        ...d.readings.slice().sort((a, b) => (a.time || '').localeCompare(b.time || '')).map((x) => [
+          clock(x.time) || '--',
+          (READ_AT.find((a) => a.id === x.at) || { label: x.at }).label,
+          kind(x.kind).label,
+          { text: `${x.value} ${kind(x.kind).unit}`, bold: true },
+        ]),
+      ],
+    },
+    layout: grid,
+    fontSize: 8.5,
+  });
+  return out;
+}
+
+function creekIncident(r) {
+  const c = r.creek;
+  if (c.water !== 'yes') return [];
+  const out = [bar('Accidental Discharge or Turbidity Increase')];
+  if (c.incident !== 'yes') {
+    out.push({ text: 'None seen.', bold: true });
+    return out;
+  }
+  const i = c.inc;
+  out.push(kvRows([
+    ['What was seen', { text: i.what, bold: true, color: RED }],
+    ['When', clock(i.time)],
+    ['Where', i.where],
+    ['What was done', i.done],
+  ]));
+  return out;
+}
+
+async function creekPhotoBlocks(r, loadPhoto) {
+  if (!r.photos.length) return { blocks: [], numbers: {} };
+  const tz = r.tz;
+  const numbers = {};
+  const label = { 'creek:up': 'Upstream', 'creek:down': 'Downstream' };
+  const cells = [];
+  for (const [i, p] of r.photos.entries()) {
+    const n = i + 1;
+    const owner = p.ref.startsWith('creek:') ? p.ref.split(':')[1] : 'other';
+    (numbers[owner] = numbers[owner] || []).push(n);
+    const url = await loadPhoto(p);
+    cells.push({
+      stack: [
+        url ? { image: url, fit: [250, 190], alignment: 'center' } : { text: '(photo missing)', color: RED },
+        { text: [{ text: `Photo ${n}  `, bold: true }, { text: p.pid || '', bold: true, color: BLUE }, `  ${label[p.ref] || 'Other'}`], fontSize: 8, margin: [0, 3, 0, 0] },
+        { text: p.desc || '', fontSize: 8 },
+        { text: `${fmtLocal(p.taken_ms, tz, { weekday: undefined, year: 'numeric' })} · ${p.gps ? `${p.gps.lat.toFixed(5)}, ${p.gps.lon.toFixed(5)}` : 'no GPS recorded'}`, fontSize: 7.5, color: MUTED },
+      ],
+      unbreakable: true,
+      margin: [0, 0, 0, 10],
+    });
+  }
+  const body = [];
+  for (let i = 0; i < cells.length; i += 2) body.push([cells[i], cells[i + 1] || { text: '' }]);
+  return {
+    blocks: [
+      bar('Photos', 2),
+      { text: 'Each photo: its identifier, the photo point, what it shows, the date and time it was taken, and its latitude and longitude in decimal degrees (from the photo, else the phone at the time).', fontSize: 7.5, color: MUTED, margin: [0, 0, 0, 6] },
+      { table: { widths: ['*', '*'], body, dontBreakRows: true }, layout: 'noBorders' },
+    ],
+    numbers,
+  };
+}
+
+async function buildCreekPdf(r, { logo, sig, loadPhoto }) {
+  const cr = r.site.creek || {};
+  const footerText = `${r.site.name} - Creek Monitoring Log - ${r.date}${r.revision ? ` - Rev ${r.revision}` : ''}`;
+  const photos = await creekPhotoBlocks(r, loadPhoto);
+  const c = r.creek;
+  const dd = {
+    pageSize: 'LETTER',
+    pageBreakBefore: (node) => (node.headlineLevel === 1 && node.startPosition.verticalRatio > 0.88)
+      || (node.headlineLevel === 2 && node.startPosition.verticalRatio > 0.66),
+    pageMargins: [40, 36, 40, 44],
+    defaultStyle: { fontSize: 9, color: INK, lineHeight: 1.12 },
+    info: { title: footerText, author: r.inspector.name, subject: 'Creek water quality monitoring log', creator: 'Marchell SWPPP Inspect' },
+    footer: (page, pages) => ({
+      columns: [{ text: footerText, alignment: 'left' }, { text: `Page ${page} of ${pages}`, alignment: 'right' }],
+      fontSize: 7.5, color: MUTED, margin: [40, 14, 40, 0],
+    }),
+    content: [
+      headerBlock(r, logo),
+      { text: `Creek Water Quality Monitoring Log${r.revision ? ` (Revision ${r.revision})` : ''}`, alignment: 'center', bold: true, fontSize: 15, color: BLUE, margin: [0, 12, 0, 0] },
+      cr.basis ? { text: `${cr.water ? cr.water + '. ' : ''}Daily field log of the monitoring under ${cr.basis}.`, alignment: 'center', fontSize: 8, color: MUTED, margin: [0, 2, 0, 0] } : '',
+      ...creekToday(r),
+      ...creekPoints(r, photos.numbers),
+      ...creekIncident(r),
+      ...creekDiversion(r),
+      ...(c.notes.trim() ? [bar('Notes'), { text: c.notes.trim() }] : []),
+      ...correctionBlock(r),
+      ...signatureBlock(r, sig),
+      ...photos.blocks,
+    ],
+  };
+  return new Promise((resolve, reject) => {
+    try {
+      window.pdfMake.createPdf(dd).getBlob(resolve);
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
 // report: the inspection record; logo/sig: data URLs; loadPhoto(photo) -> data URL
 export async function buildPdf(report, { logo, sig, loadPhoto }) {
   const r = report;
   if (r.kind === 'bank') return buildBankPdf(r, { logo, sig, loadPhoto });
+  if (r.kind === 'creek') return buildCreekPdf(r, { logo, sig, loadPhoto });
   const date = r.date;
   const missed = r.kind === 'missed';
   const rev = r.revision ? ` (Revision ${r.revision})` : '';

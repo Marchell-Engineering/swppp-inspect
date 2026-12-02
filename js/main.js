@@ -13,6 +13,7 @@ import { Recorder, supported as canRecord, closeStale, clipKey, extFor, fmtSecs,
 import { h, segBtn } from './dom.js';
 import { historyView, reportRow } from './history.js';
 import { fillTest, testPhoto, testSignature, TEST_PHOTOS } from './selftest.js';
+import { OBS, POINTS, READ_KINDS, READ_AT, LOG_PICKS, newCreek, photoId, creekPdfName, creekMissing } from './creek.js';
 
 const $app = document.getElementById('app');
 const $title = document.getElementById('title');
@@ -45,6 +46,11 @@ function netBadge() {
 }
 
 const shortDate = (ms, tz) => fmtLocal(ms, tz, { weekday: 'short', hour: undefined, minute: undefined });
+// the SWPPP inspection and its couldn't-inspect record have the weather, the type and the checklist; a bank walk and a
+// creek log have none of them
+const swpppKind = (R) => !R.kind || R.kind === 'inspection' || R.kind === 'missed';
+const swpppSite = (s) => !s.kind || s.kind === 'swppp';
+const kindWord = (k) => (k === 'missed' ? 'record' : k === 'bank' ? 'walk notes' : k === 'creek' ? 'log' : 'report');
 const shortTime = (ms, tz) => fmtLocal(ms, tz, { weekday: undefined, month: undefined, day: undefined });
 const mdy = (iso) => { const [y, m, d] = iso.split('-').map(Number); return `${m}/${d}/${String(y).slice(2)}`; };
 const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
@@ -183,7 +189,7 @@ async function renderHome() {
         });
         return h('li', {},
           h('div', { class: 'grow' }, h('div', { style: 'font-weight:650' }, r.data.site.name),
-            h('div', { class: 'sub' }, r.data.revises ? `Correction of the ${mdy(r.data.date)} ${r.data.kind === 'bank' ? 'walk notes' : 'report'}` : `Started ${fmtLocal(r.data.started_ms, r.data.tz)}`)),
+            h('div', { class: 'sub' }, r.data.revises ? `Correction of the ${mdy(r.data.date)} ${r.data.kind === 'missed' ? 'report' : kindWord(r.data.kind)}` : `Started ${fmtLocal(r.data.started_ms, r.data.tz)}`)),
           del,
           h('button', { class: 'btn sm primary', onclick: () => go({ name: 'inspect', id: r.id }) }, 'Resume'));
       }))));
@@ -194,6 +200,11 @@ async function renderHome() {
       out.push(bankSiteCard(site));
       continue;
     }
+    if (site.kind === 'creek') {
+      out.push(creekSiteCard(site));
+      continue;
+    }
+    if (!swpppSite(site)) continue;   // a kind this version doesn't know (the script holds those back anyway)
     const wx = await kv.get('wx:' + site.id);
     const chips = [];
     const open = site.open_items || [];
@@ -229,7 +240,7 @@ async function renderHome() {
     out.push(h('div', { class: 'card' }, h('h2', {}, 'Reports on this phone'),
       h('ul', { class: 'list' }, done.map((r) => h('li', {},
         h('div', { class: 'grow' }, h('div', { style: 'font-weight:650' }, `${r.data.site.name}`),
-          h('div', { class: 'sub' }, `${mdy(r.data.date)} · ${r.data.kind === 'bank' ? `${r.data.draw && r.data.draw.pr ? `PR#${r.data.draw.pr} ` : ''}bank walk` : r.data.types.map((t) => TYPES.find((x) => x.id === t).label).join(', ')}${r.data.revision ? ` · Rev ${r.data.revision}` : ''}`)),
+          h('div', { class: 'sub' }, `${mdy(r.data.date)} · ${r.data.kind === 'bank' ? `${r.data.draw && r.data.draw.pr ? `PR#${r.data.draw.pr} ` : ''}bank walk` : r.data.kind === 'creek' ? 'creek log' : r.data.types.map((t) => TYPES.find((x) => x.id === t).label).join(', ')}${r.data.revision ? ` · Rev ${r.data.revision}` : ''}`)),
         superseded(r, all) ? h('span', { class: 'chip' }, 'Corrected') : h('span', { class: 'chip ' + (r.status === 'filed' ? 'green' : 'amber') }, r.status === 'filed' ? 'Filed' : 'Waiting'),
         h('button', { class: 'btn sm', onclick: () => go({ name: 'done', id: r.id }) }, 'Open'))))));
   }
@@ -256,7 +267,7 @@ async function renderHome() {
 async function syncConfig() {
   const cfg = await kv.get('config');
   const seen = {};
-  for (const site of (cfg && cfg.sites) || []) if (site.kind !== 'bank') seen[site.id] = (await kv.get('seen:' + site.id)) || [];
+  for (const site of (cfg && cfg.sites) || []) if (swpppSite(site)) seen[site.id] = (await kv.get('seen:' + site.id)) || [];
   const out = await refreshConfig(seen);
   if (out) for (const site of out.sites) await kv.set('seen:' + site.id, unionSeen(seen[site.id], site.qpes || []));
   return out;
@@ -274,7 +285,7 @@ async function prefetchWeather() {
   const cfg = await kv.get('config');
   if (!cfg || !navigator.onLine) return;
   let changed = false;
-  for (const site of cfg.sites.filter((s) => s.kind !== 'bank')) {
+  for (const site of cfg.sites.filter(swpppSite)) {
     const old = await kv.get('wx:' + site.id);
     if (old && old.forecast && Date.now() - old.forecast.fetched_ms < 45 * 60e3) continue;
     const wx = await pullWeather(site).catch(() => null);
@@ -309,6 +320,7 @@ async function pullWeather(site, timeoutMs = 20000) {
 
 async function startInspection(site, kind = 'inspection') {
   if (site.kind === 'bank') return startBankWalk(site);
+  if (site.kind === 'creek') return startCreekLog(site);
   const rec = await newDraft(site, kind);
   go({ name: 'inspect', id: rec.id });
   where().then((g) => keepFix(rec.id, g));
@@ -393,8 +405,11 @@ async function sendTestReport(site, btn) {
 
 // the phone's fix after Start. Once the inspector has put the report on the site's own point (a write-up away
 // from the site, card 652), a late fix is kept beside it, never over it.
-function keepFix(id, g) {
-  if (!g || !cur || cur.R.id !== id) return;
+function keepFix(id, g, tries = 0) {
+  if (!g) return;
+  // a fix the phone had cached comes back before the new report's screen is drawn: wait a moment for it (12/2)
+  if ((!cur || cur.R.id !== id) && tries < 20) { setTimeout(() => keepFix(id, g, tries + 1), 250); return; }
+  if (!cur || cur.R.id !== id) return;
   if (cur.R.gps && cur.R.gps.set === 'site') cur.R.gps_phone = g;
   else cur.R.gps = g;
   save();
@@ -478,6 +493,46 @@ async function startBankWalk(site) {
   }
 }
 
+// A creek water quality monitoring log (Brandon, 12/2): the day's activity, whether there is water at the work, what
+// was seen upstream and downstream, any diversion or dewatering, any discharge. The creek and what it is monitored
+// under come along from the site (`creek`), so the log says them.
+async function startCreekLog(site) {
+  const cfg = await kv.get('config');
+  const now = Date.now();
+  const tz = site.tz || 'America/Los_Angeles';
+  const id = uid();
+  const R = {
+    id,
+    kind: 'creek',
+    app_version: APP_VERSION,
+    tz,
+    site: {
+      id: site.id, kind: 'creek', name: site.name, short_name: site.short_name || '', address: site.address, lat: site.lat, lon: site.lon,
+      wdid: site.wdid || '', client: site.client || '', scope: site.scope || '', contact: site.contact || null, creek: site.creek || {},
+      trial: false, test: !!site.test, email_to: null,
+    },
+    inspector: { ...cfg.inspector },
+    started_ms: now,
+    opened_ms: now,
+    finished_ms: null,
+    date: localDate(now, tz),
+    gps: null,
+    types: [],
+    answers: {},
+    notes: {},
+    carried: [],
+    items: [],
+    creek: newCreek(site.last),
+    photos: [],
+    signature: null,
+    vehicle: null,
+  };
+  const rec = { id, site_id: site.id, status: 'draft', created_ms: now, updated_ms: now, data: R, files: [], meta: { pdf_name: site.pdf_name } };
+  await reports.put(rec);
+  go({ name: 'inspect', id });
+  where().then((g) => keepFix(id, g));
+}
+
 async function loadWeather(force) {
   const { R, site } = cur;
   const cached = await kv.get('wx:' + site.id);
@@ -540,7 +595,7 @@ async function renderInspect(id) {
   $app.replaceChildren(...cards().map((c) => c.build()));
   paintJump();
   // a correction keeps the weather the inspection had; today's forecast would be wrong for it
-  if (rec.data.kind !== 'bank' && !rec.data.revises && (!rec.data.weather.forecast || Date.now() - (rec.data.opened_ms || rec.data.started_ms) < 5 * 60e3)) loadWeather(false);
+  if (swpppKind(rec.data) && !rec.data.revises && (!rec.data.weather.forecast || Date.now() - (rec.data.opened_ms || rec.data.started_ms) < 5 * 60e3)) loadWeather(false);
 }
 
 // each card: id, jump label, build(), status() -> 'done' | 'warn' | ''
@@ -549,6 +604,7 @@ function cards() {
   const fix = R.revises ? [{ id: 'fix', label: 'Correction', build: correctionCard, status: () => (R.revision_reason.trim() ? 'done' : 'warn') }]
     // a draft (not a correction): the walk's day, times and place, which the inspector can set (card 652)
     : [{ id: 'when', label: 'When', build: whenCard, status: () => (R.when_by_hand || R.end_ms || (R.gps && R.gps.set === 'site') ? 'done' : '') }];
+  if (R.kind === 'creek') return creekCards(fix);
   if (R.kind === 'bank' && isLoose(R)) {
     // Brandon's own walks (11/17): one place to dump notes, a record button, the draw's items for reference
     return [
@@ -729,7 +785,7 @@ async function setWhen({ date, start, end }) {
   }
   if (!moved) { save(); return ''; }
   // the type and the rain event line, from the storms on record at the walk's time
-  if (R.kind !== 'bank') reclassify();
+  if (swpppKind(R)) reclassify();
   // due dates count from the walk's day; a fixed date can't be after it; sample times move to that day
   for (const x of R.items || []) if (!x.added_rev) x.due = addDays(R.date, x.priority_days);
   for (const x of R.carried || []) if (x.closed_on && x.closed_on > R.date) x.closed_on = R.date;
@@ -1202,7 +1258,9 @@ function pickPhotos(ref, caption, done) {
         const { blob } = await shrinkPhoto(f);
         const id = uid().slice(0, 8);
         await blobs.put(`photo:${rec.id}:${id}`, blob);
-        R.photos.push({ id, ref, caption, taken_ms: f.lastModified && Math.abs(Date.now() - f.lastModified) < 12 * HOUR ? f.lastModified : Date.now(), gps: own || here });
+        const photo = { id, ref, caption, taken_ms: f.lastModified && Math.abs(Date.now() - f.lastModified) < 12 * HOUR ? f.lastModified : Date.now(), gps: own || here };
+        if (R.kind === 'creek') Object.assign(photo, { seq: (R.creek.photo_n = (R.creek.photo_n || 0) + 1), desc: '' });
+        R.photos.push(photo);
       } catch (e) {
         toast("Couldn't read that photo.");
       }
@@ -1495,6 +1553,229 @@ function voiceBox() {
   return wrap;
 }
 
+// ---------------------------------------------------------------------------------------------
+// the creek monitoring log's cards (Brandon, 12/2; the form's words are in js/creek.js). What the monitor saw, with
+// no limit and no pass or fail: those are Brandon's calls.
+
+function creekSiteCard(site) {
+  const c = site.creek || {};
+  const l = site.last || {};
+  const chips = [h('span', { class: 'chip blue' }, `Creek monitoring${c.water ? ': ' + c.water : ''}`)];
+  if (l.date) chips.push(h('span', { class: 'chip' }, `Last log: ${mdy(l.date)} ${l.inspector || ''}${l.water === 'no' ? ', creek dry' : l.water === 'yes' ? ', water in it' : ''}`));
+  return h('div', { class: 'card site creek' },
+    h('div', { class: 'name' }, site.name),
+    h('div', { class: 'meta' }, mapLink(site), site.wdid ? ` · WDID ${site.wdid}` : ''),
+    c.ask ? h('ul', { class: 'due' }, h('li', {}, c.ask)) : null,
+    h('div', { class: 'chips' }, chips),
+    h('button', { class: 'btn primary block', onclick: () => startInspection(site) }, 'Start monitoring log'),
+    historyButton(site));
+}
+
+function creekCards(fix) {
+  const { R } = cur;
+  const c = R.creek;
+  const has = (id) => !creekMissing(R).some(([k]) => k === id);
+  const list = [...fix, { id: 'today', label: 'Today', build: creekTodayCard, status: () => (has('today') ? 'done' : '') }];
+  if (c.water === 'yes') {
+    for (const pt of POINTS) {
+      list.push({ id: pt.id, label: pt.label, build: () => creekPointCard(pt), status: () => {
+        const p = c.points[pt.id];
+        if (OBS.some((o) => p[o.id] === 'yes' && !(p.notes[o.id] || '').trim())) return 'warn';
+        return has(pt.id) ? 'done' : '';
+      } });
+    }
+    list.push({ id: 'log', label: 'Through the day', build: creekLogCard, status: () => (has('log') ? 'done' : '') });
+    list.push({ id: 'incident', label: 'Discharge', build: creekIncidentCard, status: () => (c.incident === 'yes' ? 'warn' : has('incident') ? 'done' : '') });
+  }
+  list.push({ id: 'diversion', label: 'Diversion', build: creekDiversionCard, status: () => (has('diversion') ? 'done' : '') });
+  list.push({ id: 'notes', label: 'Notes', build: creekNotesCard, status: () => (c.notes.trim() ? 'done' : '') });
+  list.push({ id: 'finish', label: 'Sign', build: finishCard, status: () => '' });
+  return list;
+}
+
+// a Yes / No pair; `then` runs after the answer is kept
+function yesNo(value, set, then, labels = ['Yes', 'No'], tones = ['', '']) {
+  return h('div', { class: 'seg' },
+    segBtn(labels[0], value === 'yes', value === 'yes' ? tones[0] : '', () => { set('yes'); save(); then(); }),
+    segBtn(labels[1], value === 'no', value === 'no' ? tones[1] : '', () => { set('no'); save(); then(); }));
+}
+
+// a clock time on the log's day: now while the log is today's, else blank for the monitor to type
+const nowTime = (R) => (R.date === localDate(Date.now(), R.tz) ? hhmm(Date.now(), R.tz) : '');
+
+function creekTodayCard() {
+  const { R } = cur;
+  const c = R.creek;
+  const cr = R.site.creek || {};
+  const water = cr.water || 'the creek';
+  const setWater = (v) => {
+    c.water = v;
+    // a dry channel has no photo points: any photo already taken at one stays with the log, among the other photos
+    if (v === 'no') for (const p of R.photos) if (p.ref.startsWith('creek:')) p.ref = 'site';
+    save();
+    repaint();
+  };
+  return card('today', 'Today',
+    [cr.project, R.site.wdid ? `WDID ${R.site.wdid}` : ''].filter(Boolean).length
+      ? h('p', { class: 'hint', style: 'margin-top:0' }, [cr.project, R.site.wdid ? `WDID ${R.site.wdid}` : ''].filter(Boolean).join(' · ')) : null,
+    field('Construction activity today', h('textarea', { value: c.activity, placeholder: 'e.g. Placing rock on the lower bank, excavator on site', oninput: (e) => { c.activity = e.target.value; save(); } })),
+    h('div', { class: 'field' }, h('label', {}, 'Any in-water work today?'), yesNo(c.in_water, (v) => { c.in_water = v; }, () => repaint(['today']))),
+    h('div', { class: 'field', id: 'water-q' }, h('label', {}, `Is there water in ${water} at the work?`),
+      yesNo(c.water, setWater, () => {}, ['Yes, water', 'No, the channel is dry'])),
+    c.water === 'no'
+      ? h('p', { class: 'hint' }, 'Dry: no water to watch. Answer the diversion question below, add a photo if you like, and sign.')
+      : c.water === 'yes'
+        ? h('p', { class: 'hint' }, 'Watch the creek the whole time work goes on. Check upstream and downstream, photograph both from the same spots each time, and log what you see through the day.')
+        : null);
+}
+
+function creekPointCard(pt) {
+  const { R } = cur;
+  const p = R.creek.points[pt.id];
+  const last = ((cur.site && cur.site.last && cur.site.last.points) || {})[pt.id];
+  const spot = last && typeof last.lat === 'number'
+    ? h('p', { class: 'hint' }, `Last time (${mdy(last.date)}) the photo was taken at `,
+      h('a', { href: `https://www.google.com/maps/search/?api=1&query=${last.lat},${last.lon}`, target: '_blank', rel: 'noopener', class: 'maplink' }, `${last.lat.toFixed(5)}, ${last.lon.toFixed(5)}`), '. Stand in the same spot.')
+    : h('p', { class: 'hint' }, 'Say where you stand, so each log takes its photo from the same spot.');
+  return card(pt.id, `${pt.label} (${pt.where})`,
+    field('Photo point', h('input', { type: 'text', value: p.where, placeholder: 'e.g. top of bank at the oak, looking downstream', oninput: (e) => { p.where = e.target.value; save(); } }), true, spot),
+    OBS.map((o) => {
+      const el = h('div', { class: 'q', id: `q-${pt.id}-${o.id}` },
+        h('div', { class: 'text' }, o[pt.id]),
+        yesNo(p[o.id], (v) => { p[o.id] = v; }, () => repaint([pt.id]), ['Yes', 'No'], ['bad', '']));
+      if (p[o.id] === 'yes') {
+        el.append(h('div', { class: 'problem' },
+          h('label', {}, 'What did you see? (required)'),
+          h('textarea', { value: p.notes[o.id] || '', placeholder: 'What, where, and how much', oninput: (e) => { p.notes[o.id] = e.target.value; save(); } })));
+      }
+      return el;
+    }),
+    pt.id === 'down' && OBS.some((o) => p[o.id] === 'yes')
+      ? h('div', { class: 'banner red', style: 'margin:10px 0 0' }, 'If it came from the work, answer Yes under Discharge or turbidity increase below, and call Brandon right away.') : null,
+    h('div', { class: 'field' }, h('label', {}, 'Photo'), creekPhotoWidget('creek:' + pt.id, pt.label)));
+}
+
+function creekLogCard() {
+  const { R } = cur;
+  const c = R.creek;
+  return card('log', 'Through the day',
+    h('p', { class: 'hint', style: 'margin-top:0' }, 'Add a line each time you check the creek, and whenever something changes.'),
+    c.log.map((x, i) => {
+      const ta = h('textarea', { value: x.text, placeholder: 'What you saw', oninput: (e) => { x.text = e.target.value; save(); } });
+      return h('div', { class: 'item' },
+        h('div', { class: 'row' },
+          h('div', { style: 'width:130px' }, field('Time', h('input', { type: 'time', value: x.time, onchange: (e) => { x.time = e.target.value; save(); } }))),
+          h('div', { class: 'grow' }),
+          h('button', { class: 'btn sm ghost danger', onclick: () => { c.log.splice(i, 1); save(); repaint(['log']); } }, 'Remove')),
+        field('What you saw', ta, false, pickRow(LOG_PICKS, ta, 'text', x)));
+    }),
+    h('button', { class: 'btn block', onclick: () => { c.log.push({ time: nowTime(R), text: '' }); save(); repaint(['log']); } }, '+ Add an entry'));
+}
+
+function creekIncidentCard() {
+  const { R } = cur;
+  const c = R.creek;
+  const i = c.inc;
+  const ct = R.site.contact;
+  const bind = (k) => (e) => { i[k] = e.target.value; save(); };
+  return card('incident', 'Discharge or turbidity increase',
+    h('div', { class: 'field' }, h('label', {}, 'Did you see an accidental discharge, or an increase in turbidity?'),
+      yesNo(c.incident, (v) => { c.incident = v; if (v === 'yes' && !i.time) i.time = nowTime(R); }, () => repaint(['incident']), ['Yes', 'No'], ['bad', ''])),
+    c.incident === 'yes' ? [
+      h('div', { class: 'banner red', style: 'margin:10px 0 0' },
+        h('div', { class: 'row' }, h('strong', { class: 'grow' }, `Call ${ct && ct.name ? ct.name.split(' ')[0] : 'Brandon'} right away.`),
+          ct && ct.phone ? h('a', { class: 'btn sm', href: 'tel:' + ct.phone.replace(/[^\d+]/g, '') }, 'Call ' + ct.phone) : null)),
+      field('What you saw', h('textarea', { value: i.what, placeholder: 'e.g. Brown plume from the toe of the rock, about 30 ft downstream', oninput: bind('what') })),
+      h('div', { style: 'width:130px' }, field('When', h('input', { type: 'time', value: i.time, onchange: (e) => { i.time = e.target.value; save(); } }))),
+      field('Where', h('input', { type: 'text', value: i.where, oninput: bind('where') })),
+      field('What was done about it', h('textarea', { value: i.done, placeholder: 'e.g. Called Brandon at 10:20; the contractor stopped the excavator and added fiber rolls', oninput: bind('done') })),
+    ] : null);
+}
+
+function creekDiversionCard() {
+  const { R } = cur;
+  const c = R.creek;
+  const d = c.div;
+  const bind = (k) => (e) => { d[k] = e.target.value; save(); };
+  const kids = [
+    h('p', { class: 'hint', style: 'margin-top:0' }, 'A diversion carries the creek around the work; dewatering pumps water out of the work area. Either one counts here.'),
+    h('div', { class: 'field' }, h('label', {}, 'Diversion or dewatering in use today?'), yesNo(c.diversion, (v) => { c.diversion = v; }, () => repaint(['diversion']))),
+  ];
+  if (c.diversion === 'yes') {
+    const corr = h('textarea', { value: d.corrective, oninput: bind('corrective') });
+    kids.push(
+      field('Where it is', h('input', { type: 'text', value: d.where, placeholder: 'e.g. sandbag dam at the upstream end of the work, pump in the toe excavation', oninput: bind('where') })),
+      field('Where it discharges', h('input', { type: 'text', value: d.discharge, placeholder: 'e.g. back to the creek 60 ft below the work, through a filter bag', oninput: bind('discharge') })),
+      h('div', { class: 'row' },
+        h('div', { class: 'grow' }, field('In use from', h('input', { type: 'time', value: d.start, onchange: (e) => { d.start = e.target.value; save(); } }), true)),
+        h('div', { class: 'grow' }, field('to', h('input', { type: 'time', value: d.end, onchange: (e) => { d.end = e.target.value; save(); } }), true))),
+      h('p', { class: 'hint', style: 'margin-top:-4px' }, 'Blank start: in place when you got there. Blank end: still running when you signed.'),
+      field('Estimated volume discharged today (gallons)', h('input', { type: 'number', inputmode: 'decimal', min: '0', step: '1', value: d.volume_gal, oninput: bind('volume_gal') })),
+      field('How you estimated it', h('input', { type: 'text', value: d.volume_how, placeholder: 'e.g. 2-inch pump, about 100 gpm, ran 3 hours', oninput: bind('volume_how') })),
+      h('h3', {}, 'Readings'),
+      h('p', { class: 'hint', style: 'margin-top:0' }, 'Turbidity (NTU) or settleable solids (mL/L), upstream, downstream and at the discharge.'),
+      d.readings.map((x, i) => h('div', { class: 'item' },
+        h('div', { class: 'seg' }, READ_AT.map((a) => segBtn(a.label, x.at === a.id, '', () => { x.at = a.id; save(); repaint(['diversion']); }))),
+        h('div', { class: 'seg', style: 'margin-top:6px' }, READ_KINDS.map((k) => segBtn(k.label, x.kind === k.id, '', () => { x.kind = k.id; save(); repaint(['diversion']); }))),
+        h('div', { class: 'row' },
+          h('div', { class: 'grow' }, field(`Reading (${(READ_KINDS.find((k) => k.id === x.kind) || READ_KINDS[0]).unit})`, h('input', { type: 'number', inputmode: 'decimal', min: '0', step: 'any', value: x.value, oninput: (e) => { x.value = e.target.value; save(); } }))),
+          h('div', { class: 'grow' }, field('Time', h('input', { type: 'time', value: x.time, onchange: (e) => { x.time = e.target.value; save(); } })))),
+        h('button', { class: 'btn sm ghost danger', style: 'padding-left:0', onclick: () => { d.readings.splice(i, 1); save(); repaint(['diversion']); } }, 'Remove reading'))),
+      h('button', { class: 'btn sm', onclick: () => {
+        const prev = d.readings[d.readings.length - 1];
+        const order = ['up', 'down', 'discharge'];
+        d.readings.push({ at: prev ? order[(order.indexOf(prev.at) + 1) % 3] : 'up', kind: prev ? prev.kind : 'ntu', value: '', time: nowTime(R) });
+        save();
+        repaint(['diversion']);
+      } }, '+ Add a reading'),
+      field('Corrective measures taken for changes in turbidity', corr, true, pickRow(['None taken'], corr, 'corrective', d)));
+  }
+  return card('diversion', 'Diversion or dewatering', ...kids);
+}
+
+function creekNotesCard() {
+  const { R } = cur;
+  const c = R.creek;
+  return card('notes', 'Notes and other photos',
+    field('Notes', h('textarea', { value: c.notes, oninput: (e) => { c.notes = e.target.value; save(); } }), true),
+    h('div', { class: 'field' }, h('label', {}, 'Other photos', h('span', { class: 'opt' }, ' (optional)')),
+      R.creek.water === 'no' ? h('p', { class: 'hint', style: 'margin:0 0 4px' }, 'A photo of the dry channel is worth having.') : null,
+      creekPhotoWidget('site', 'Site')));
+}
+
+// a creek log's photos: each with its identifier, time and position, and a line on what it shows (Att. B IV.B: a unique
+// identifier, date stamp, written description, and latitude and longitude in decimal degrees)
+function creekPhotoWidget(ref, caption) {
+  const { R, rec } = cur;
+  const wrap = h('div', {});
+  const draw = async () => {
+    const start = hhmm(R.started_ms, R.tz);
+    const mine = R.photos.filter((p) => p.ref === ref);
+    const rows = [];
+    for (const p of mine) {
+      const b = await blobs.get(`photo:${rec.id}:${p.id}`);
+      const src = b ? URL.createObjectURL(b) : '';
+      rows.push(h('div', { class: 'pdesc' },
+        h('div', { class: 'thumb' }, src ? h('img', { src, alt: p.caption }) : null,
+          h('button', { 'aria-label': 'Remove photo', onclick: async () => {
+            R.photos = R.photos.filter((x) => x !== p);
+            await blobs.del(`photo:${rec.id}:${p.id}`);
+            save();
+            draw();
+          } }, '×')),
+        h('div', { class: 'grow' },
+          h('div', { class: 'sub' }, `${p.pid || photoId(R, p, start)} · ${shortTime(p.taken_ms, R.tz)}`),
+          h('div', { class: 'sub' + (p.gps ? '' : ' warn') }, p.gps ? `${p.gps.lat.toFixed(5)}, ${p.gps.lon.toFixed(5)}` : 'No GPS recorded'),
+          h('input', { type: 'text', value: p.desc || '', placeholder: 'What it shows (required)', oninput: (e) => { p.desc = e.target.value; save(); } }))));
+    }
+    const add = h('button', { class: 'btn sm' }, mine.length ? '+ Photo' : '+ Add photo');
+    add.addEventListener('click', () => pickPhotos(ref, caption, draw));
+    wrap.replaceChildren(...rows, h('div', { style: 'margin-top:8px' }, add));
+  };
+  draw();
+  return wrap;
+}
+
 // --- finish and sign ----------------------------------------------------------------------------
 
 function missingAll() {
@@ -1503,6 +1784,7 @@ function missingAll() {
   if (R.revises && !R.revision_reason.trim()) m.push(['fix', 'Say what the correction changes and why']);
   // a walk on an earlier day: blank would make it finish when signed, a day or more later
   if (!R.revises && !R.end_ms && R.date !== localDate(Date.now(), R.tz)) m.push(['when', 'When and where: the time you finished']);
+  if (R.kind === 'creek') return m.concat(creekMissing(R));
   if (R.kind === 'bank' && isLoose(R)) {
     // only that something was written or said: the draw items and the boxes are optional on this form
     if (!R.walk.dump.trim() && !(R.voice || []).length) m.push(['notes', 'Write or record your notes']);
@@ -1600,7 +1882,7 @@ function finishCard() {
     btn,
     h('p', { class: 'hint' }, R.revises
       ? `Signing makes the corrected PDF (Revision ${R.revision}) on this phone. Once uploaded it takes the original's place in the job folder, and the original is kept beside its photos, marked superseded. It uploads by itself once there is signal.`
-      : `Signing locks the ${R.kind === 'missed' ? 'record' : R.kind === 'bank' ? 'walk notes' : 'report'} and makes the PDF on this phone, with no signal needed. ` + whereItGoes(R.site, R.kind, R.draw) + ' It uploads by itself once there is signal.'));
+      : `Signing locks the ${kindWord(R.kind)} and makes the PDF on this phone, with no signal needed. ` + whereItGoes(R.site, R.kind, R.draw) + ' It uploads by itself once there is signal.'));
   requestAnimationFrame(() => {
     if (!cur || !canvas.isConnected) return;   // left the screen before it drew
     const pad = new SigPad(canvas);
@@ -1620,7 +1902,7 @@ async function finish(btn) {
   try {
     // signing with the recorder on stops it; everything said so far goes with the walk
     if (voiceRec && voiceRec.state === 'recording') await voiceRec.stop();
-    if (R.kind !== 'bank' && !R.weather.forecast && navigator.onLine) {
+    if (swpppKind(R) && !R.weather.forecast && navigator.onLine) {
       const wx = await pullWeather(cur.site, 10000).catch(() => null);
       if (wx && wx.forecast) applyWeather(wx);
     }
@@ -1653,7 +1935,13 @@ async function sealReport(rec, R, sigBlob) {
   const billedOrder = (p) => (R.billed || []).findIndex((x) => 'billed:' + x.id === p.ref);
   const rank = (p) => ({ carried: 0, item: 1, q: 2, billed: 2, site: 3 }[p.ref.split(':')[0]] ?? 4);
   if (R.kind === 'bank') R.photos.sort((a, b) => rank(a) - rank(b) || billedOrder(a) - billedOrder(b) || a.taken_ms - b.taken_ms);
-  else R.photos.sort((a, b) => rank(a) - rank(b) || a.taken_ms - b.taken_ms);
+  else if (R.kind === 'creek') {
+    // upstream, downstream, then the others; each keeps the identifier it showed on screen (a correction keeps them)
+    const at = { 'creek:up': 0, 'creek:down': 1 };
+    R.photos.sort((a, b) => (at[a.ref] ?? 2) - (at[b.ref] ?? 2) || a.taken_ms - b.taken_ms);
+    const start = hhmm(R.started_ms, R.tz);
+    for (const p of R.photos) if (!p.pid) p.pid = photoId(R, p, start);
+  } else R.photos.sort((a, b) => rank(a) - rank(b) || a.taken_ms - b.taken_ms);
   R.carried.forEach((x) => { if (x.status === 'open') x.close_note = ''; });
 
   await blobs.put(`sig:${rec.id}`, sigBlob);
@@ -1674,12 +1962,13 @@ async function sealReport(rec, R, sigBlob) {
   const base = missed
     ? `${R.date} ${R.site.name} - Inspection Not Conducted.pdf`
     : R.kind === 'bank' ? walkPdfName(rec.meta.pdf_name, R)
+    : R.kind === 'creek' ? creekPdfName(rec.meta.pdf_name, R)
     : (rec.meta.pdf_name || `${R.site.name}-CA SWPPP-{date}.pdf`).replace('{date}', R.date);
   // a correction keeps the name of the report it replaces, so billing counts the inspection once
   const pdfName = R.revises ? rec.meta.pdf_name_final : same ? base.replace(/\.pdf$/i, ` (${same + 1}).pdf`) : base;
   const safe = (s) => (s || 'Photo').replace(/[\\/:*?"<>|#%]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 60);
   rec.files = [
-    ...R.photos.map((p, i) => ({ key: `photo:${rec.id}:${p.id}`, name: `Photo ${String(i + 1).padStart(2, '0')} - ${safe(p.caption)}.jpg`, kind: 'photo', mime: 'image/jpeg' })),
+    ...R.photos.map((p, i) => ({ key: `photo:${rec.id}:${p.id}`, name: `Photo ${String(i + 1).padStart(2, '0')} - ${safe(p.pid ? `${p.pid} ${p.caption}` : p.caption)}.jpg`, kind: 'photo', mime: 'image/jpeg' })),
     ...R.voice.map((c) => ({ key: clipKey(rec.id, c.id), name: c.file, kind: 'audio', mime: c.mime })),
     { key: `sig:${rec.id}`, name: 'Signature.png', kind: 'signature', mime: 'image/png' },
     { key: `pdf:${rec.id}`, name: pdfName, kind: 'pdf', mime: 'application/pdf' },
@@ -1709,7 +1998,7 @@ async function renderDone(id) {
   const kids = [
     status,
     h('div', { class: 'card' },
-      h('h2', {}, rec.data.kind === 'missed' ? 'Record signed' : rec.data.kind === 'bank' ? 'Walk notes signed' : 'Report signed'),
+      h('h2', {}, rec.data.kind === 'missed' ? 'Record signed' : rec.data.kind === 'bank' ? 'Walk notes signed' : rec.data.kind === 'creek' ? 'Log signed' : 'Report signed'),
       h('p', { class: 'sub', style: 'margin-top:0' }, `${mdy(rec.data.date)} · ${fmtLocal(rec.data.started_ms, rec.data.tz, { weekday: undefined, month: undefined, day: undefined })} to ${fmtLocal(rec.data.finished_ms, rec.data.tz, { weekday: undefined, month: undefined, day: undefined })} · ${rec.data.inspector.name}`),
       h('p', { class: 'small' }, name),
       url ? h('a', { class: 'btn primary block', href: url, target: '_blank', rel: 'noopener', download: name }, 'Open the PDF') : h('p', {}, 'The PDF is missing on this phone.'),
@@ -1723,7 +2012,7 @@ async function renderDone(id) {
     const newer = superseded(rec, all);
     kids.splice(kids.length - 1, 0, newer
       ? h('p', { class: 'hint', style: 'margin:0 0 12px' }, `Corrected since: Revision ${newer.data.revision}${newer.status === 'filed' ? '' : ' (still uploading)'}.`)
-      : h('button', { class: 'btn ghost block', style: 'margin-bottom:8px', onclick: () => startCorrection(rec) }, 'Correct this report'));
+      : h('button', { class: 'btn ghost block', style: 'margin-bottom:8px', onclick: () => startCorrection(rec) }, rec.data.kind === 'creek' ? 'Correct this log' : 'Correct this report'));
   }
   if (rec.status !== 'filed') {
     kids.splice(1, 0,
@@ -1913,10 +2202,11 @@ function correctionCard() {
   const { R } = cur;
   const signed = R.supersedes && R.supersedes.signed_ms ? ` (signed ${fmtLocal(R.supersedes.signed_ms, R.tz)})` : '';
   const qsp = R.corrected_by ? ` ${R.inspector.name} stays the inspector; you sign the correction as ${R.corrected_by.title}.` : '';
-  return card('fix', `Correcting the ${mdy(R.date)} ${R.kind === 'missed' ? 'record' : R.kind === 'bank' ? 'walk notes' : 'report'}`,
-    h('p', { class: 'hint', style: 'margin-top:0' }, `Revision ${R.revision} of the report${signed}.${qsp} Change what was wrong, say what changed, and sign again. `
-      + 'The corrected report replaces the original under the same name; the original is kept, marked superseded. '
-      + 'New action items can be added here, opened today. Items already on the signed report can\'t be dropped, and an open one can\'t be marked fixed; the next inspection does that.'),
+  const word = kindWord(R.kind);
+  return card('fix', `Correcting the ${mdy(R.date)} ${word}`,
+    h('p', { class: 'hint', style: 'margin-top:0' }, `Revision ${R.revision} of the ${R.kind === 'creek' ? 'log' : 'report'}${signed}.${qsp} Change what was wrong, say what changed, and sign again. `
+      + `The corrected ${R.kind === 'creek' ? 'log' : 'report'} replaces the original under the same name; the original is kept, marked superseded.`
+      + (R.kind === 'creek' ? '' : ' New action items can be added here, opened today. Items already on the signed report can\'t be dropped, and an open one can\'t be marked fixed; the next inspection does that.')),
     field('What changed, and why', h('textarea', { value: R.revision_reason, placeholder: 'e.g. Rain gauge reading was 0.30", not 3.0"', oninput: (e) => { R.revision_reason = e.target.value; save(); } })));
 }
 
@@ -1925,6 +2215,7 @@ function whereItGoes(site, kind, draw) {
   const folder = site.test ? 'the test folder in Brandon\'s My Drive' : site.trial ? 'the job\'s trial folder on the shared drive' : 'the job folder on the shared drive';
   if (kind === 'missed') return `Uploading puts this record in ${folder}, for the Annual Report. No email goes out; Brandon sees it on his morning list.`;
   if (kind === 'bank') return `Uploading puts the notes and photos in ${draw && draw.folder ? `the ${draw.folder} folder` : 'the job folder'} on the shared drive, for Brandon's PACS report. No email goes out.`;
+  if (kind === 'creek') return `Uploading puts the log and photos in ${site.test ? folder : `the job's ${(site.creek && site.creek.folder) || 'Creek Monitoring'} folder on the shared drive`}. No email goes out; Brandon reports to the Water Board from it.`;
   const mail = site.email_to === null || site.email_to === undefined
     ? site.trial ? ' Trial site: no email.' : ' No email is set up for this site.'
     : ` A report email${site.email_to ? ' to ' + site.email_to : ''} then waits in Brandon\'s Gmail drafts; nothing goes out until he sends it.`;
@@ -1936,6 +2227,7 @@ function filedNote(rec) {
   const where = site.test ? 'In the test folder.' : 'In the job folder on the shared drive.';
   if (rec.data.kind === 'missed') return `${where} Kept for the Annual Report; no email.`;
   if (rec.data.kind === 'bank') return `In the ${rec.data.draw && rec.data.draw.folder ? rec.data.draw.folder + ' folder' : 'job folder'} on the shared drive, for Brandon's PACS report. No email.`;
+  if (rec.data.kind === 'creek') return site.test ? `${where} No email.` : `In the job's ${(site.creek && site.creek.folder) || 'Creek Monitoring'} folder on the shared drive. No email.`;
   if (!(rec.filed && rec.filed.drafted)) return where;
   const em = rec.filed.email;
   if (em === 'updated') return `${where} The report email still waiting in Brandon's drafts now carries the corrected PDF.`;

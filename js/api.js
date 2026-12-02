@@ -38,7 +38,7 @@ async function call(payload, timeoutMs = 60000, signal = null) {
 }
 
 // What this app version can do, so the script holds back sites an older phone would mishandle (Code.gs configFor)
-const CAN = ['bank', 'history', 'items', 'qspfix'];
+const CAN = ['bank', 'creek', 'history', 'items', 'qspfix'];
 
 // Sign in with an inspector code; returns and caches { inspector, sites, logo }.
 export async function signIn(code) {
