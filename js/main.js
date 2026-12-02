@@ -507,7 +507,7 @@ function cards() {
   const { R } = cur;
   const fix = R.revises ? [{ id: 'fix', label: 'Correction', build: correctionCard, status: () => (R.revision_reason.trim() ? 'done' : 'warn') }]
     // a draft (not a correction): the walk's day, times and place, which the inspector can set (card 652)
-    : [{ id: 'when', label: 'When', build: whenCard, status: () => (R.when_by_hand || (R.gps && R.gps.set === 'site') ? 'done' : '') }];
+    : [{ id: 'when', label: 'When', build: whenCard, status: () => (R.when_by_hand || R.end_ms || (R.gps && R.gps.set === 'site') ? 'done' : '') }];
   if (R.kind === 'bank' && isLoose(R)) {
     // Brandon's own walks (11/17): one place to dump notes, a record button, the draw's items for reference
     return [
@@ -666,7 +666,8 @@ async function setWhen({ date, start, end }) {
   const { R } = cur;
   const tz = R.tz;
   const day = date || R.date;
-  const s = siteMs(day, start || hhmm(R.started_ms, tz), tz);
+  // the start as it is (to the second) unless a day or a time is typed
+  const s = date || start ? siteMs(day, start || hhmm(R.started_ms, tz), tz) : R.started_ms;
   const endTime = end === undefined ? (R.end_ms ? hhmm(R.end_ms, tz) : '') : end;
   const e = endTime ? siteMs(day, endTime, tz) : null;
   const now = Date.now();
@@ -674,13 +675,18 @@ async function setWhen({ date, start, end }) {
   if (e !== null && e > now) return "The finish can't be later than now.";
   if (e !== null && e <= s) return 'The finish has to be after the start.';
   if (!R.opened_ms) R.opened_ms = R.started_ms;
-  R.started_ms = s;
-  R.date = day;
   R.end_ms = e;
-  R.when_by_hand = true;
-  // the weather filled in at Start is the write-up's, not the walk's: cleared, so it gets typed
-  if (R.site_info && R.site_info.weather_auto && R.site_info.weather_today === R.site_info.weather_auto) R.site_info.weather_today = '';
-  if (R.walk && R.walk.weather_auto && R.walk.weather === R.walk.weather_auto) R.walk.weather = '';
+  // only the finish typed (Start tapped on site, signed later): the start, the day and the weather stay as they were
+  const moved = !!(date || start);
+  if (moved) {
+    R.started_ms = s;
+    R.date = day;
+    R.when_by_hand = true;
+    // the weather filled in at Start is the write-up's, not the walk's: cleared, so it gets typed
+    if (R.site_info && R.site_info.weather_auto && R.site_info.weather_today === R.site_info.weather_auto) R.site_info.weather_today = '';
+    if (R.walk && R.walk.weather_auto && R.walk.weather === R.walk.weather_auto) R.walk.weather = '';
+  }
+  if (!moved) { save(); return ''; }
   // the type and the rain event line, from the storms on record at the walk's time
   if (R.kind !== 'bank') reclassify();
   // due dates count from the walk's day; a fixed date can't be after it; sample times move to that day
