@@ -228,9 +228,9 @@ async function renderHome() {
         d.qsp && cfg.inspector.role !== 'qsp' ? h('span', { class: 'sub' }, ' (a QSP does this one)') : null))),
       h('div', { class: 'chips' }, chips),
       h('button', { class: 'btn primary block', onclick: () => startInspection(site) }, 'Start inspection'),
-      h('button', { class: 'btn ghost block', style: 'margin-top:6px', onclick: () => startInspection(site, 'missed') }, "Couldn't inspect"),
       historyButton(site),
-      site.test ? testButton(site, waiting.length) : null));
+      site.test ? testButton(site, waiting.length) : null,
+      missedButton(site)));
   }
 
   const alerts = await alertsCard(cfg);
@@ -589,6 +589,16 @@ async function renderInspect(id) {
   const rec = await reports.get(id);
   if (!rec) return go({ name: 'home' }, true);
   if (rec.status !== 'draft') return go({ name: 'done', id }, true);
+  // a correction opened before 0.3.6 (Blake's, held on 12/2 for this) has no signed finish or day of its own: take them
+  // from the report it corrects, when this phone holds it
+  if (rec.data.revises && (!rec.data.finished_ms || !rec.meta.from_date)) {
+    const o = rec.data.supersedes && await reports.get(rec.data.supersedes.id);
+    if (o) {
+      rec.data.finished_ms = rec.data.finished_ms || o.data.finished_ms || null;
+      rec.meta.from_date = rec.meta.from_date || o.data.date;
+      await reports.put(rec);
+    }
+  }
   const cfg = await kv.get('config');
   const site = cfg.sites.find((s) => s.id === rec.site_id) || rec.data.site;
   cur = { rec, R: rec.data, site, pad: null };
@@ -604,9 +614,10 @@ async function renderInspect(id) {
 // each card: id, jump label, build(), status() -> 'done' | 'warn' | ''
 function cards() {
   const { R } = cur;
-  const fix = R.revises ? [{ id: 'fix', label: 'Correction', build: correctionCard, status: () => (R.revision_reason.trim() ? 'done' : 'warn') }]
-    // a draft (not a correction): the walk's day, times and place, which the inspector can set (card 652)
-    : [{ id: 'when', label: 'When', build: whenCard, status: () => (R.when_by_hand || R.end_ms || (R.gps && R.gps.set === 'site') ? 'done' : '') }];
+  // the walk's day, times and place, which the inspector can set (card 652), on a correction too (Blake via Brandon,
+  // 12/2: going back to edit a report "it wouldnt let him change the times (this should always be configurable)")
+  const when = { id: 'when', label: 'When', build: whenCard, status: () => (whenProblems(R).length ? 'warn' : R.when_by_hand || R.end_ms || (R.gps && R.gps.set === 'site') ? 'done' : '') };
+  const fix = R.revises ? [{ id: 'fix', label: 'Correction', build: correctionCard, status: () => (R.revision_reason.trim() ? 'done' : 'warn') }, when] : [when];
   if (R.kind === 'creek') return creekCards(fix);
   if (R.kind === 'bank' && isLoose(R)) {
     // Brandon's own walks (11/17): one place to dump notes, a record button, the draw's items for reference
@@ -761,22 +772,36 @@ function siteMs(date, time, tz) {
   return ms;
 }
 
-// the one place the walk's day and times change; everything that hangs on them follows. Returns a reason when
-// the times don't work (later than now, or the finish not after the start), and changes nothing then.
+// the finish as it stands: the one typed, or on a correction the signed report's (it finished when it was signed)
+const endOf = (R) => R.end_ms || (R.revises ? R.finished_ms : null) || null;
+
+// what doesn't add up in the times. Shown on the card as he types and held at signing, never refused while he
+// types (Blake via Brandon, 12/2: with the start past the clock, the finish kept jumping out with "the end time can't
+// be earlier than the start"; "the automatic functionality should never detract from the ability to manually override")
+function whenProblems(R) {
+  const p = [];
+  const now = Date.now();
+  const end = endOf(R);
+  if (R.started_ms > now) p.push('Started is later than now. If the walk was on an earlier day, change the date.');
+  if (end && end > now) p.push('Finished is later than now.');
+  if (end && end <= R.started_ms) p.push('Finished has to be after Started.');
+  return p;
+}
+
+// the one place the walk's day and times change; everything that hangs on them follows. It takes what was typed
+// as typed (whenProblems says what doesn't add up) and returns whether the day or the start moved.
 async function setWhen({ date, start, end }) {
   const { R } = cur;
   const tz = R.tz;
   const day = date || R.date;
   // the start as it is (to the second) unless a day or a time is typed
   const s = date || start ? siteMs(day, start || hhmm(R.started_ms, tz), tz) : R.started_ms;
-  const endTime = end === undefined ? (R.end_ms ? hhmm(R.end_ms, tz) : '') : end;
+  const was = endOf(R);
+  const endTime = end === undefined ? (was ? hhmm(was, tz) : '') : end;
   const e = endTime ? siteMs(day, endTime, tz) : null;
-  const now = Date.now();
-  if (s > now) return "The start can't be later than now.";
-  if (e !== null && e > now) return "The finish can't be later than now.";
-  if (e !== null && e <= s) return 'The finish has to be after the start.';
   if (!R.opened_ms) R.opened_ms = R.started_ms;
-  R.end_ms = e;
+  // a correction's finish moves with its day; with only the start typed it stays the signed report's, unmarked
+  R.end_ms = R.revises && end === undefined && !date && !R.end_ms ? null : e;
   // only the finish typed (Start tapped on site, signed later): the start, the day and the weather stay as they were
   const moved = !!(date || start);
   if (moved) {
@@ -787,8 +812,8 @@ async function setWhen({ date, start, end }) {
     if (R.site_info && R.site_info.weather_auto && R.site_info.weather_today === R.site_info.weather_auto) R.site_info.weather_today = '';
     if (R.walk && R.walk.weather_auto && R.walk.weather === R.walk.weather_auto) R.walk.weather = '';
   }
-  if (!moved) { save(); return ''; }
-  // the type and the rain event line, from the storms on record at the walk's time
+  if (!moved) { save(); return false; }
+  // the type and the rain event line, from the storms on record at the walk's time (a correction keeps its type)
   if (swpppKind(R)) reclassify();
   // due dates count from the walk's day; a fixed date can't be after it; sample times move to that day
   for (const x of R.items || []) if (!x.added_rev) x.due = addDays(R.date, x.priority_days);
@@ -798,20 +823,41 @@ async function setWhen({ date, start, end }) {
   if (R.vehicle_from) { R.vehicle = null; delete R.vehicle_from; }
   if (!R.vehicle) await sameDayVehicle(R);
   save();
-  return '';
+  return true;
+}
+
+// the card's words that follow the times: how they were set, a blank finish, and anything that doesn't add up
+function whenNotes() {
+  const { R } = cur;
+  const today = localDate(Date.now(), R.tz);
+  const probs = whenProblems(R);
+  return [
+    h('p', { class: 'hint', style: 'margin-top:0' }, R.when_by_hand || (R.revises && R.end_ms)
+      ? 'Set by hand. The PDF marks these as entered by you.'
+      : R.revises ? 'The day and times on the signed report. Change them if they were wrong.'
+        : 'Filled in when you tapped Start. Writing it up later? Put in the day and the times you were on site.'),
+    endOf(R) ? null : h('p', { class: 'hint' }, R.date === today ? 'Finished left blank: the time you sign.' : 'Put in the time you finished on site.'),
+    probs.length ? h('div', { class: 'banner amber', style: 'margin:8px 0 0' }, probs.join(' ')) : null,
+  ];
 }
 
 function whenCard() {
   const { R } = cur;
   const tz = R.tz;
   const today = localDate(Date.now(), tz);
+  const notes = h('div', { id: 'when-notes' }, ...whenNotes());
   const set = async (patch) => {
-    const why = await setWhen(patch);
-    if (why) toast(why, 4000);
+    const moved = await setWhen(patch);
     if (!cur || cur.R !== R) return;
+    // the inputs stay as typed and are never redrawn here, so a picker that is still open stays open
+    // (a phone's wheel picker sends a change at each turn); only the words under them follow
+    if (notes.isConnected) notes.replaceChildren(...whenNotes());
     // not the Sign card: a signature already drawn stays put
-    repaint(['when', 'wx', 'type', 'general', 'site', 'carried', 'items', 'sampling', 'visit', ...TYPE_SECTIONS]);
+    if (moved) repaint(['wx', 'type', 'general', 'site', 'carried', 'items', 'sampling', 'visit', ...TYPE_SECTIONS]);
+    paintJump();
   };
+  // a box cleared with the picker's Clear goes back to what it was: a walk always has a day and a start
+  const keep = (e, v) => { e.target.value = v; };
   const g = R.gps;
   const site = R.site || {};
   const hasPoint = typeof site.lat === 'number' && typeof site.lon === 'number';
@@ -820,14 +866,13 @@ function whenCard() {
     : g.set === 'site' ? `The site's location (${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}), set by you.`
       : `Phone GPS at Start: ${g.lat.toFixed(5)}, ${g.lon.toFixed(5)} (±${g.acc} m)${away === null ? '' : away > NEAR_SITE_M ? `, ${Math.round(away / 1609.34)} mi from the site` : ', at the site'}.`;
   return card('when', 'When and where',
-    h('p', { class: 'hint', style: 'margin-top:0' }, R.when_by_hand
-      ? 'Set by hand. The PDF marks these as entered by you.'
-      : 'Filled in when you tapped Start. Writing it up later? Put in the day and the times you were on site.'),
-    field('Date', h('input', { type: 'date', value: R.date, max: today, onchange: (e) => (e.target.value ? set({ date: e.target.value }) : repaint(['when'])) })),
+    field('Date', h('input', { type: 'date', value: R.date, max: today, onchange: (e) => (e.target.value ? set({ date: e.target.value }) : keep(e, R.date)) })),
     h('div', { class: 'row' },
-      h('div', { class: 'grow' }, field('Started', h('input', { type: 'time', value: hhmm(R.started_ms, tz), onchange: (e) => (e.target.value ? set({ start: e.target.value }) : repaint(['when'])) }))),
-      h('div', { class: 'grow' }, field('Finished', h('input', { type: 'time', value: R.end_ms ? hhmm(R.end_ms, tz) : '', onchange: (e) => set({ end: e.target.value || '' }) })))),
-    R.end_ms ? null : h('p', { class: 'hint' }, R.date === today ? 'Finished left blank: the time you sign.' : 'Put in the time you finished on site.'),
+      h('div', { class: 'grow' }, field('Started', h('input', { type: 'time', value: hhmm(R.started_ms, tz), onchange: (e) => (e.target.value ? set({ start: e.target.value }) : keep(e, hhmm(R.started_ms, tz))) }))),
+      h('div', { class: 'grow' }, field('Finished', h('input', { type: 'time', value: endOf(R) ? hhmm(endOf(R), tz) : '',
+        // a correction's finish can be changed, not blanked: the signed report finished at a time
+        onchange: (e) => (e.target.value || !R.revises ? set({ end: e.target.value || '' }) : keep(e, hhmm(endOf(R), tz))) })))),
+    notes,
     h('p', { class: 'sub' }, where),
     g && g.set === 'site'
       ? h('button', { class: 'btn sm ghost', style: 'padding-left:0', onclick: () => { R.gps = R.gps_phone || null; delete R.gps_phone; save(); repaint(['when']); } }, "Use the phone's GPS instead")
@@ -1324,6 +1369,26 @@ function bankSiteCard(site) {
 // a site's inspection history (Brandon, 11/5): every report on file, whoever signed it on whichever phone. The list
 // comes with the site, so it reads with no signal; getting a PDF needs signal.
 
+// Couldn't inspect: small, last on the card, and two taps (Blake via Brandon, 12/2: "the missed inspection button
+// should be harder to accidentally press"). The first tap only asks; a second within 5 s, and not a double tap, starts it.
+function missedButton(site) {
+  const label = "Couldn't inspect…";
+  const b = h('button', { class: 'btn sm ghost', style: 'display:block;margin:14px 0 0 auto' }, label);
+  let armed = 0;
+  let t = null;
+  b.addEventListener('click', () => {
+    const since = Date.now() - armed;
+    if (armed && since > 400) return startInspection(site, 'missed');
+    if (armed) return;
+    armed = Date.now();
+    b.classList.add('danger');
+    b.textContent = "Tap again to record that you couldn't inspect";
+    clearTimeout(t);
+    t = setTimeout(() => { armed = 0; b.classList.remove('danger'); b.textContent = label; }, 5000);
+  });
+  return b;
+}
+
 function historyButton(site) {
   const n = (site.history || []).length;
   return h('button', { class: 'btn block', style: 'margin-top:8px', onclick: () => go({ name: 'history', id: site.id }) }, n ? `History (${n})` : 'History');
@@ -1808,6 +1873,7 @@ function missingAll() {
   if (R.revises && !R.revision_reason.trim()) m.push(['fix', 'Say what the correction changes and why']);
   // a walk on an earlier day: blank would make it finish when signed, a day or more later
   if (!R.revises && !R.end_ms && R.date !== localDate(Date.now(), R.tz)) m.push(['when', 'When and where: the time you finished']);
+  for (const t of whenProblems(R)) m.push(['when', 'When and where: ' + t]);
   if (R.kind === 'creek') return m.concat(creekMissing(R));
   if (R.kind === 'bank' && isLoose(R)) {
     // only that something was written or said: the draw items and the boxes are optional on this form
@@ -1961,7 +2027,7 @@ async function sealReport(rec, R, sigBlob) {
   // Finished is the end the inspector typed (a write-up after the walk, card 652), else now; the signature keeps
   // the real signing time, so the record shows when it was written up
   const signedMs = Date.now();
-  R.finished_ms = R.end_ms || signedMs;
+  R.finished_ms = R.end_ms || (R.revises && R.finished_ms) || signedMs;
   // a QSP's correction of a delegate's report is signed by the QSP; the delegate stays the inspector (Brandon 11/20)
   const signer = R.corrected_by || R.inspector;
   R.signature = { signed_ms: signedMs, name: signer.name, title: signer.title, cert: signer.cert || '' };
@@ -1992,14 +2058,26 @@ async function sealReport(rec, R, sigBlob) {
 
   // a Couldn't-inspect record is named date first, never ending in the date, so billing doesn't count it
   const missed = R.kind === 'missed';
-  const same = (await reports.all()).filter((x) => x.id !== rec.id && x.site_id === rec.site_id && x.status !== 'draft' && !x.data.revises && x.data.date === R.date && (x.data.kind === 'missed') === missed).length;
+  // the other reports on this phone filed for that day at the site, each as its newest version, so a report a
+  // correction moved to another day no longer counts on its old one (Blake's 12/1 walk filed 12/2 at 5:27 AM)
+  const rootOf = (x) => x.data.revises || x.data.id;
+  const newest = {};
+  for (const x of await reports.all()) {
+    if (x.status === 'draft' || x.site_id !== rec.site_id || rootOf(x) === rootOf(rec)) continue;
+    const k = rootOf(x);
+    if (!newest[k] || (x.data.revision || 0) > (newest[k].data.revision || 0)) newest[k] = x;
+  }
+  const same = Object.values(newest).filter((x) => x.data.date === R.date && (x.data.kind === 'missed') === missed).length;
   const base = missed
     ? `${R.date} ${R.site.name} - Inspection Not Conducted.pdf`
     : R.kind === 'bank' ? walkPdfName(rec.meta.pdf_name, R)
     : R.kind === 'creek' ? creekPdfName(rec.meta.pdf_name, R)
     : (rec.meta.pdf_name || `${R.site.name}-CA SWPPP-{date}.pdf`).replace('{date}', R.date);
-  // a correction keeps the name of the report it replaces, so billing counts the inspection once
-  const pdfName = R.revises ? rec.meta.pdf_name_final : same ? base.replace(/\.pdf$/i, ` (${same + 1}).pdf`) : base;
+  // a correction keeps the name of the report it replaces, so billing counts the inspection once; one that moved
+  // the walk to another day takes that day's name (the original is still kept beside its photos, superseded)
+  const fromDate = rec.meta.from_date || ((rec.meta.pdf_name_final || '').match(/\d{4}-\d\d-\d\d/) || [])[0];
+  const movedDay = R.revises && fromDate && fromDate !== R.date;
+  const pdfName = R.revises && !movedDay ? rec.meta.pdf_name_final : same ? base.replace(/\.pdf$/i, ` (${same + 1}).pdf`) : base;
   const safe = (s) => (s || 'Photo').replace(/[\\/:*?"<>|#%]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 60);
   rec.files = [
     ...R.photos.map((p, i) => ({ key: `photo:${rec.id}:${p.id}`, name: `Photo ${String(i + 1).padStart(2, '0')} - ${safe(p.pid ? `${p.pid} ${p.caption}` : p.caption)}.jpg`, kind: 'photo', mime: 'image/jpeg' })),
@@ -2142,8 +2220,9 @@ async function alertsOff() {
 
 // ---------------------------------------------------------------------------------------------
 // correcting a signed report (Brandon, 10/26). A correction is a copy of the report's latest version that
-// the inspector fixes and signs again, saying what changed. It keeps the inspection's date, weather and
-// photos, and the original's file name; action items can be reworded but not added, dropped or closed.
+// the inspector fixes and signs again, saying what changed. It keeps the inspection's weather and photos, and its
+// date and the original's file name unless the inspector moves the day under When and where (12/2); action items
+// can be reworded and added, not dropped or closed.
 
 // the newer version of this report on the phone, if it has been corrected
 function superseded(rec, all) {
@@ -2165,7 +2244,7 @@ async function startCorrection(orig) {
   Object.assign(R, {
     id, revises: root, revision: (latest.data.revision || 0) + 1, revision_reason: '',
     supersedes: { id: latest.data.id, revision: latest.data.revision || 0, signed_ms: latest.data.signature ? latest.data.signature.signed_ms : null },
-    signature: null, finished_ms: null, app_version: APP_VERSION,
+    signature: null, app_version: APP_VERSION,   // finished_ms stays the signed report's until a finish is typed
   });
   delete R.vehicle_from;
   // the photos come along; one missing on this phone is left out
@@ -2188,7 +2267,7 @@ async function startCorrection(orig) {
   R.voice = clips;
   const now = Date.now();
   await reports.put({ id, site_id: latest.site_id, status: 'draft', created_ms: now, updated_ms: now, data: R, files: [],
-    meta: { pdf_name: latest.meta.pdf_name, pdf_name_final: latest.meta.pdf_name_final } });
+    meta: { pdf_name: latest.meta.pdf_name, pdf_name_final: latest.meta.pdf_name_final, from_date: latest.data.date } });
   go({ name: 'inspect', id });
 }
 
@@ -2211,7 +2290,7 @@ async function startQspCorrection(site, row, progress) {
   Object.assign(R, {
     id, revises: root, revision: (latest.revision || 0) + 1, revision_reason: '',
     supersedes: { id: src.record_id, revision: latest.revision || 0, signed_ms: latest.signature ? latest.signature.signed_ms : null },
-    signature: null, finished_ms: null, app_version: APP_VERSION,
+    signature: null, app_version: APP_VERSION,   // finished_ms stays the signed report's until a finish is typed
     corrected_by: { id: me.id, name: me.name, short: me.short, title: me.title, cert: me.cert || '', role: me.role },
   });
   delete R.vehicle_from;
@@ -2228,7 +2307,7 @@ async function startQspCorrection(site, row, progress) {
   R.voice = [];
   const now = Date.now();
   await reports.put({ id, site_id: site.id, status: 'draft', created_ms: now, updated_ms: now, data: R, files: [], fetched: true,
-    meta: { pdf_name: site.pdf_name, pdf_name_final: src.pdf_name } });
+    meta: { pdf_name: site.pdf_name, pdf_name_final: src.pdf_name, from_date: latest.date } });
   go({ name: 'inspect', id });
 }
 
@@ -2239,7 +2318,7 @@ function correctionCard() {
   const word = kindWord(R.kind);
   return card('fix', `Correcting the ${mdy(R.date)} ${word}`,
     h('p', { class: 'hint', style: 'margin-top:0' }, `Revision ${R.revision} of the ${R.kind === 'creek' ? 'log' : 'report'}${signed}.${qsp} Change what was wrong, say what changed, and sign again. `
-      + `The corrected ${R.kind === 'creek' ? 'log' : 'report'} replaces the original under the same name; the original is kept, marked superseded.`
+      + `The corrected ${R.kind === 'creek' ? 'log' : 'report'} replaces the original (under the same name unless you change the day below); the original is kept, marked superseded.`
       + (R.kind === 'creek' ? '' : ' New action items can be added here, opened today. Items already on the signed report can\'t be dropped, and an open one can\'t be marked fixed; the next inspection does that.')),
     field('What changed, and why', h('textarea', { value: R.revision_reason, placeholder: 'e.g. Rain gauge reading was 0.30", not 3.0"', oninput: (e) => { R.revision_reason = e.target.value; save(); } })));
 }
