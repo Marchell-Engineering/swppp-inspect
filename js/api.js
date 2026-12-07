@@ -156,8 +156,28 @@ export async function askBackgroundUpload(why = '', ids = []) {
       }
     }
   } catch (e) {
-    out = `background sync refused: ${e.name} ${e.message}`;
+    // card 700 (12/7): his Pixel said "Permission denied" every time and the trail couldn't say why; now it notes what
+    // the phone says about the permission, installed app or browser tab, and which browser
+    out = `background sync refused: ${e.name} ${e.message} (${await phoneFacts()})`;
   }
   for (const id of ids) await trailNote(id, `${why ? why + ': ' : ''}${out}`);
   return out === 'background sync registered';
+}
+
+// Can this phone upload with the app closed? 'granted', 'denied' or 'prompt' as the browser says for Background Sync,
+// 'none' with no Background Sync at all (an iPhone), 'unknown' when it won't say.
+export async function backgroundPermission() {
+  try {
+    if (!('serviceWorker' in navigator) || !('SyncManager' in self)) return 'none';
+    return (await navigator.permissions.query({ name: 'background-sync' })).state;
+  } catch (e) {
+    return 'unknown';
+  }
+}
+
+async function phoneFacts() {
+  let brands = '';
+  try { brands = (navigator.userAgentData?.brands || []).map((b) => b.brand).filter((b) => !/Not.A.Brand|^Chromium$/i.test(b)).join('/'); } catch (e) { /* not said */ }
+  const app = matchMedia('(display-mode: standalone)').matches ? 'installed app' : 'browser tab';
+  return [`permission ${await backgroundPermission()}`, app, navigator.brave ? 'Brave' : brands || 'browser not said'].join(', ');
 }

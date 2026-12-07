@@ -2,7 +2,7 @@
 // Everything is saved on the phone as it is typed; nothing needs signal until the upload.
 
 import { kv, reports, blobs, persist, uid } from './store.js';
-import { signIn, refreshConfig, flushQueue, askBackgroundUpload, trailNote, net, act, rememberBackend, historyPdf, qspSource, qspPhoto } from './api.js';
+import { signIn, refreshConfig, flushQueue, askBackgroundUpload, backgroundPermission, trailNote, net, act, rememberBackend, historyPdf, qspSource, qspPhoto } from './api.js';
 import { fetchForecast, fetchGauges, lastRain, classify, whatsDue, mergeSeen, unionSeen, typeReasons, eventText, localDate, fmtLocal } from './weather.js';
 import { SECTIONS, ALL_QUESTIONS, TYPES, PHASES, PRIORITY_DAYS, NAL, shownSections, shownQuestions, TYPE_SECTIONS, LEADS, MISSED_REASONS } from './checklist.js';
 import { shrinkPhoto, photoDataUrl, blobToDataUrl, where, exifGps, metres, SigPad } from './media.js';
@@ -2131,9 +2131,12 @@ async function renderDone(id) {
       h('button', { class: 'btn block', onclick: () => flush(true) }, 'Upload now'),
       h('p', { class: 'hint', style: 'margin:6px 0 12px' }, whereItGoes(rec.data.site, rec.data.kind, rec.data.draw)));
   }
-  // the one-tap test (card 411): the moment to swipe the app away
+  // the one-tap test (card 411): the moment to swipe the app away, but only on a phone that lets the background run
+  // (card 700, 12/7: his Pixel refused it, so a swipe there only stops the upload)
   if (rec.data.selftest && rec.status !== 'filed') {
-    kids.unshift(h('div', { class: 'banner blue' }, h('strong', {}, 'Test report signed. Swipe the app away now. '), 'Leave the phone on Wi-Fi or signal; it should file with the app closed.'));
+    kids.unshift((await backgroundPermission()) === 'granted'
+      ? h('div', { class: 'banner blue' }, h('strong', {}, 'Test report signed. Swipe the app away now. '), 'Leave the phone on Wi-Fi or signal; it should file with the app closed.')
+      : h('div', { class: 'banner blue' }, h('strong', {}, 'Test report signed. Keep the app open until it says Report filed. '), 'This phone said no to uploading with the app closed.'));
   }
   $app.replaceChildren(...kids);
 }

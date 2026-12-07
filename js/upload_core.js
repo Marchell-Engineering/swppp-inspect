@@ -35,7 +35,8 @@
   async function trailFor(get, id, always) {
     try {
       const mine = ((await get(TRAIL)) || []).filter((l) => l.split(' ')[2] === String(id).slice(0, 8));
-      return mine.length && (always || mine.some((l) => / (bg|hidden)[ ,:]/.test(l))) ? mine.join('\n') + '\n' : '';
+      // a refused ask goes up too (card 700): it says why the background never ran
+      return mine.length && (always || mine.some((l) => / (bg|hidden)[ ,:]|sync refused/.test(l))) ? mine.join('\n') + '\n' : '';
     } catch (e) {
       return '';
     }
