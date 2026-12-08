@@ -51,6 +51,7 @@ button { cursor: pointer; }
   scrollbar-width: none;
 }
 .jump::-webkit-scrollbar { display: none; }
+.jump[hidden] { display: none; }   /* off the home screen's top (12/8: it showed as an empty white strip) */
 .jump a {
   flex: none; text-decoration: none; color: var(--ink);
   font-size: 13px; padding: 6px 10px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line);
@@ -256,3 +257,24 @@ textarea.dump { min-height: 220px; }
 .prog { margin-top: 6px; }
 .prog .bar { height: 6px; border-radius: 3px; background: var(--bg); overflow: hidden; }
 .prog .bar span { display: block; height: 100%; background: var(--blue); }
+
+/* home (Brandon 12/8): what is due first, then each kind of site as folded rows that open to the full card */
+.sec { font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin: 18px 4px 8px; }
+.card.folds { padding: 0 14px; }
+.fold { border-top: 1px solid var(--line); }
+.fold:first-child { border-top: 0; }
+.fold > summary { display: block; list-style: none; cursor: pointer; padding: 12px 26px 12px 0; position: relative; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::after {
+  content: ""; position: absolute; right: 6px; top: 19px; width: 8px; height: 8px;
+  border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(45deg);
+}
+.fold[open] > summary::after { transform: rotate(-135deg); top: 23px; }
+.fold-head { display: flex; align-items: center; gap: 8px; }
+.fold-name { flex: 1; min-width: 0; font-weight: 700; font-size: 16px; }
+.fold-head .chip { flex: none; }
+.fold-line { display: block; margin-top: 3px; font-size: 14px; color: var(--muted); }
+.fold[open] > summary .fold-line { display: none; }   /* the card says it in full */
+.fold > .card.site { box-shadow: none; border-radius: 0; margin: 0; padding: 0 0 14px; }
+.fold > .card.site > .name { display: none; }
+.nothing-due .sub { margin-top: 4px; }

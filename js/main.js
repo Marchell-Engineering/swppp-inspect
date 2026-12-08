@@ -8,7 +8,7 @@ import { SECTIONS, ALL_QUESTIONS, TYPES, PHASES, PRIORITY_DAYS, NAL, shownSectio
 import { shrinkPhoto, photoDataUrl, blobToDataUrl, where, exifGps, metres, SigPad } from './media.js';
 import { buildPdf } from './pdf.js';
 import { APP_VERSION } from './settings.js';
-import { SEEN, NOTES, WEATHER_PICKS, DUMP_PICKS, money, mapUrl, walkPdfName, looseWalk, isLoose, seenGood, progressText } from './bank.js';
+import { SEEN, NOTES, WEATHER_PICKS, DUMP_PICKS, money, mapUrl, walkPdfName, looseWalk, isLoose, seenGood, progressText, bankState, bankWords, walkedText, drawName, earlyFolder } from './bank.js';
 import { Recorder, supported as canRecord, closeStale, clipKey, extFor, fmtSecs, totalSecs } from './voice.js';
 import { h, segBtn } from './dom.js';
 import { historyView, reportRow } from './history.js';
@@ -53,6 +53,9 @@ const swpppSite = (s) => !s.kind || s.kind === 'swppp';
 const kindWord = (k) => (k === 'missed' ? 'record' : k === 'bank' ? 'walk notes' : k === 'creek' ? 'log' : 'report');
 const shortTime = (ms, tz) => fmtLocal(ms, tz, { weekday: undefined, month: undefined, day: undefined });
 const mdy = (iso) => { const [y, m, d] = iso.split('-').map(Number); return `${m}/${d}/${String(y).slice(2)}`; };
+const md = (iso) => mdy(iso).replace(/\/\d+$/, '');
+// 'Wed 12/9'
+const dayMd = (ms, tz) => fmtLocal(ms, tz, { weekday: 'short', month: 'numeric', day: 'numeric', hour: undefined, minute: undefined }).replace(',', '');
 const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 
 // ---------------------------------------------------------------------------------------------
@@ -173,6 +176,8 @@ async function renderHome() {
         h('button', { class: 'btn sm', onclick: () => flush(true) }, 'Upload now')),
       h('div', { class: 'small' }, note || 'They go up on their own once the phone has signal. Open the app when you have bars.')));
   }
+  // Brave turns down Background Sync and seldom delivers the alerts (12/8: his Pixel's copy was installed from Brave)
+  if (navigator.brave) out.push(h('div', { class: 'banner amber', id: 'brave-note' }, "Alerts and background uploads don't work in Brave. Use the Chrome copy."));
 
   if (drafts.length) {
     out.push(h('div', { class: 'card' }, h('h2', {}, 'In progress'),
@@ -195,20 +200,36 @@ async function renderHome() {
       }))));
   }
 
+  // The sites (Brandon, 12/8: "a better homepage with just the inspections that are actually due shown up", and the
+  // bank walks "kind of like their own category"). Due now: a full card for each SWPPP site with something urgent and
+  // each bank walk owed. Then the bank walks, the SWPPP sites not due, and the creek and test sites, one folded row each
+  // that opens to its card. Each site shows once.
+  const dueNow = [];
+  const banks = [];
+  const swppps = [];
+  const others = [];
+  let nextDue = null;   // the soonest weekly among the sites not due: { site, ms }
   for (const site of cfg.sites) {
+    const tz = site.tz || 'America/Los_Angeles';
+    const today = localDate(Date.now(), tz);
     if (site.kind === 'bank') {
-      out.push(bankSiteCard(site));
+      const st = bankState(site);
+      const words = bankWords(st, { today, me: cfg.inspector.short });
+      const full = bankSiteCard(site, st, words);
+      if (st.state === 'owed') dueNow.push(full);
+      else banks.push(foldRow(site, words.badge, words.line, full));
       continue;
     }
     if (site.kind === 'creek') {
-      out.push(creekSiteCard(site));
+      const l = site.last || {};
+      const line = l.date ? `Last log ${md(l.date)} ${l.inspector || ''}${l.water === 'no' ? ', creek dry' : l.water === 'yes' ? ', water in it' : ''}` : 'No log on file yet.';
+      others.push(foldRow(site, { text: 'Creek log', tone: 'blue' }, line, creekSiteCard(site)));
       continue;
     }
     if (!swpppSite(site)) continue;   // a kind this version doesn't know (the script holds those back anyway)
     const wx = await kv.get('wx:' + site.id);
     const chips = [];
     const open = site.open_items || [];
-    const today = localDate(Date.now(), site.tz || 'America/Los_Angeles');
     const late = open.filter((x) => x.due && x.due < today).length;
     if (site.trial) chips.push(h('span', { class: 'chip blue' }, 'Trial: ComplianceGo is still the record'));
     if (site.last && site.last.date) chips.push(h('span', { class: 'chip' }, `Last: ${mdy(site.last.date)} ${site.last.inspector || ''}`));
@@ -220,8 +241,8 @@ async function renderHome() {
       else chips.push(h('span', { class: 'chip ' + (f.status === 'rain' ? 'amber' : 'green') }, f.status === 'rain' ? 'Rain in forecast' : 'Dry forecast'));
       if (age >= 3) chips.push(h('span', { class: 'chip' }, `weather ${age} h old`));
     }
-    const due = whatsDue(Date.now(), wx && wx.forecast, await kv.get('seen:' + site.id), site.last, site.tz || 'America/Los_Angeles');
-    out.push(h('div', { class: 'card site' },
+    const due = whatsDue(Date.now(), wx && wx.forecast, await kv.get('seen:' + site.id), site.last, tz);
+    const full = h('div', { class: 'card site' },
       h('div', { class: 'name' }, site.name),
       h('div', { class: 'meta' }, mapLink(site), [site.wdid ? `WDID ${site.wdid}` : '', site.risk_level ? `Risk Level ${site.risk_level}` : ''].filter(Boolean).map((t) => ' · ' + t).join('')),
       h('ul', { class: 'due' }, due.map((d) => h('li', { class: d.urgent ? 'urgent' : '' }, d.text,
@@ -230,8 +251,31 @@ async function renderHome() {
       h('button', { class: 'btn primary block', onclick: () => startInspection(site) }, 'Start inspection'),
       historyButton(site),
       site.test ? testButton(site, waiting.length) : null,
-      missedButton(site)));
+      missedButton(site));
+    if (site.test) {
+      others.push(foldRow(site, { text: 'Test', tone: '' }, site.last && site.last.date ? `For trying things out. Last ${md(site.last.date)} ${site.last.inspector || ''}`.trim() : 'For trying things out.', full, site.name));
+      continue;
+    }
+    if (due.some((d) => d.urgent)) {
+      dueNow.push(full);
+      continue;
+    }
+    const byMs = site.last && site.last.date ? Date.parse(addDays(site.last.date, 7) + 'T12:00:00Z') : null;
+    if (byMs !== null && (!nextDue || byMs < nextDue.ms)) nextDue = { site, ms: byMs };
+    const line = [byMs !== null ? `Weekly due by ${dayMd(byMs, tz)}` : due[0] ? due[0].text : '',
+      site.last && site.last.date ? `last ${md(site.last.date)} ${site.last.inspector || ''}`.trim() : '',
+      open.length ? `${open.length} open item${open.length > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ');   // the badge says how many are late
+    swppps.push(foldRow(site, late ? { text: `${late} item${late > 1 ? 's' : ''} late`, tone: 'red' } : { text: 'Not due yet', tone: 'green' }, line, full));
   }
+  out.push(h('h2', { class: 'sec' }, 'Due now'));
+  if (dueNow.length) out.push(...dueNow);
+  else {
+    out.push(h('div', { class: 'card nothing-due' }, h('strong', {}, 'Nothing due right now.'),
+      nextDue ? h('div', { class: 'sub' }, `Next: ${nextDue.site.short_name || nextDue.site.name} weekly, by ${dayMd(nextDue.ms, nextDue.site.tz || 'America/Los_Angeles')}.`) : null));
+  }
+  if (banks.length) out.push(h('h2', { class: 'sec' }, 'Bank walks'), h('div', { class: 'card folds' }, banks));
+  if (swppps.length) out.push(h('h2', { class: 'sec' }, 'SWPPP sites'), h('div', { class: 'card folds' }, swppps));
+  if (others.length) out.push(h('h2', { class: 'sec' }, 'Other sites'), h('div', { class: 'card folds' }, others));
 
   const alerts = await alertsCard(cfg);
   if (alerts) out.push(alerts);
@@ -263,7 +307,10 @@ async function renderHome() {
   // a late refresh (the config sync on open) can finish after a Start tap has opened a form: it leaves the form be
   // rather than painting the sites over it (12/2, 0.3.5)
   if (view.name !== 'home') return;
+  // a repaint (the weather pull, the config sync) keeps the rows he opened open
+  const opened = new Set([...$app.querySelectorAll('details.fold[open]')].map((d) => d.dataset.site));
   $app.replaceChildren(...out);
+  for (const d of $app.querySelectorAll('details.fold')) if (opened.has(d.dataset.site)) d.open = true;
 }
 
 // Refresh the site list, sending this phone's storms and taking everyone else's back.
@@ -430,13 +477,21 @@ async function sameDayVehicle(R) {
 }
 
 // A PACS bank walk (Brandon, 11/4): walked against the draw on the site card, which comes along in the
-// record so the notes say which draw they checked
-async function startBankWalk(site) {
+// record so the notes say which draw they checked. `mode` 'early' (12/8) walks the next PR ahead of its package: no
+// billing to check, filed to that PR's own month folder ('26.12 PR20'), the draw it follows named as the last visit.
+async function startBankWalk(site, mode = 'draw') {
   const cfg = await kv.get('config');
   const now = Date.now();
   const tz = site.tz || 'America/Los_Angeles';
   const id = uid();
-  const d = site.draw || {};
+  const st = bankState(site);
+  const early = mode === 'early' && !!st.next;
+  const date = localDate(now, tz);
+  const d = early
+    ? { pr: st.next, label: 'Package not in yet', folder: earlyFolder(date, st.next), amount: null, work_dates: '', ask: '', items: [], not_walked: [],
+      // the newest walk: an earlier early walk of this same PR (Emerald's PR#20, 12/7) before the loaded draw's
+      last_visit: st.ahead ? `PR#${st.next}, ${walkedText(st.ahead)}, before its package` : st.walk ? `${drawName(st.pr, st.label)}, ${walkedText(st.walk)}` : (site.draw && site.draw.last_visit) || '' }
+    : site.draw || {};
   const R = {
     id,
     kind: 'bank',
@@ -450,12 +505,14 @@ async function startBankWalk(site) {
     draw: {
       pr: d.pr || '', label: d.label || '', folder: d.folder || '', amount: d.amount === undefined ? null : d.amount,
       work_dates: d.work_dates || '', last_visit: d.last_visit || '', ask: d.ask || '',
+      // for the banner at the top of the walk (12/8): an early walk, the day the package came, or the walk before this one
+      ...(early ? { early: true } : { in: d.in || '', again: st.walk ? walkedText(st.walk, cfg.inspector.short) : '' }),
     },
     inspector: { ...cfg.inspector },
     started_ms: now,
     opened_ms: now,   // when Start was tapped; started_ms is the walk's start, which the inspector can set (card 652)
     finished_ms: null,
-    date: localDate(now, tz),
+    date,
     gps: null,
     types: [],
     answers: {},
@@ -605,10 +662,26 @@ async function renderInspect(id) {
   if (closeStale(rec.data)) await saveNow();
   $title.textContent = (rec.data.revises ? 'Correction: ' : '') + rec.data.site.name;
   $back.hidden = false;
-  $app.replaceChildren(...cards().map((c) => c.build()));
+  $app.replaceChildren(...[drawBanner(rec.data)].filter(Boolean), ...cards().map((c) => c.build()));
   paintJump();
   // a correction keeps the weather the inspection had; today's forecast would be wrong for it
   if (swpppKind(rec.data) && !rec.data.revises && (!rec.data.weather.forecast || Date.now() - (rec.data.opened_ms || rec.data.started_ms) < 5 * 60e3)) loadWeather(false);
+}
+
+// What a bank walk checks, at the top of its form (Brandon, 12/8: "I need to know what I'm looking at"): the newest
+// draw, another walk of one already walked, a draw with no billing, or a walk ahead of its package. Not on a correction.
+function drawBanner(R) {
+  if (R.kind !== 'bank' || R.revises || !R.draw) return null;
+  const d = R.draw;
+  const where = d.folder ? ` Your notes file to ${d.folder}.` : '';
+  const text = d.early
+    ? `Early walk for PR#${d.pr}. The app has no billing for it yet, so there is nothing to check off.${where}`
+    : !(R.billed || []).length
+      ? `${d.pr ? `PR#${d.pr}` : 'This draw'} has no billing in the app, so there is nothing to check off.${where}`
+      : d.again
+        ? `Another walk of ${drawName(d.pr, d.label)}, which was ${d.again}.${where}`
+        : `Newest draw in the app: ${d.pr ? `PR#${d.pr}` : d.label}${d.in ? `, package in ${md(d.in)}` : d.pr && d.label ? ` (${d.label})` : ''}.`;
+  return h('div', { class: 'banner blue', id: 'draw-banner' }, text);
 }
 
 // each card: id, jump label, build(), status() -> 'done' | 'warn' | ''
@@ -811,6 +884,8 @@ async function setWhen({ date, start, end }) {
     // the weather filled in at Start is the write-up's, not the walk's: cleared, so it gets typed
     if (R.site_info && R.site_info.weather_auto && R.site_info.weather_today === R.site_info.weather_auto) R.site_info.weather_today = '';
     if (R.walk && R.walk.weather_auto && R.walk.weather === R.walk.weather_auto) R.walk.weather = '';
+    // an early bank walk files to its own month's folder, so a walk moved to another month follows (12/8)
+    if (R.draw && R.draw.early && !R.revises) R.draw.folder = earlyFolder(R.date, R.draw.pr);
   }
   if (!moved) { save(); return false; }
   // the type and the rain event line, from the storms on record at the walk's time (a correction keeps its type)
@@ -854,6 +929,11 @@ function whenCard() {
     if (notes.isConnected) notes.replaceChildren(...whenNotes());
     // not the Sign card: a signature already drawn stays put
     if (moved) repaint(['wx', 'type', 'general', 'site', 'carried', 'items', 'sampling', 'visit', ...TYPE_SECTIONS]);
+    // the walk's folder can follow the day (an early bank walk): the words that name it too
+    const banner = document.getElementById('draw-banner');
+    if (moved && banner) banner.replaceWith(drawBanner(R));
+    const fw = document.getElementById('finish-where');
+    if (moved && fw) fw.textContent = finishWhere(R);
     paintJump();
   };
   // a box cleared with the picker's Clear goes back to what it was: a walk always has a day and a start
@@ -1346,22 +1426,37 @@ function mapLink(site) {
   return url ? h('a', { href: url, target: '_blank', rel: 'noopener', class: 'maplink' }, site.address || 'Map') : (site.address || '');
 }
 
-function bankSiteCard(site) {
+// A folded row on the home screen (12/8): the site's short name, a badge and one line; a tap opens its full card
+function foldRow(site, badge, line, full, title = site.short_name || site.name) {
+  return h('details', { class: 'fold', 'data-site': site.id },
+    h('summary', {},
+      h('span', { class: 'fold-head' }, h('span', { class: 'fold-name' }, title),
+        badge ? h('span', { class: 'chip ' + (badge.tone || '') }, badge.text) : null),
+      h('span', { class: 'fold-line' }, line)),
+    full);
+}
+
+// A bank site's card says which draw the app holds and whether it is the newest (Brandon, 12/8). Owed: the draw, what
+// it bills, Start. Otherwise the draw already walked, and Start walks the next PR ahead of its package, with no billing.
+function bankSiteCard(site, st = bankState(site), words = bankWords(st)) {
   const d = site.draw || {};
   const items = d.items || [];
   const areas = [...new Set(items.map((x) => x.area).filter(Boolean))];
   const chips = [h('span', { class: 'chip blue' }, `Bank walk${site.client ? ' for ' + site.client.split(' (')[0] : ''}`)];
-  if (d.pr) chips.push(h('span', { class: 'chip' }, `PR#${d.pr}${d.label ? ' · ' + d.label : ''}`));
-  if (d.amount !== undefined && d.amount !== null) chips.push(h('span', { class: 'chip' }, `${money(d.amount)} billed`));
-  if (site.last && site.last.date) chips.push(h('span', { class: 'chip' }, `Last walk: ${mdy(site.last.date)} ${site.last.inspector || ''}`));
+  // the draw's own figures only while it is the one to walk; a walked draw is named in the line above
+  if (st.state === 'owed' || st.state === 'nodraw') {
+    if (d.pr) chips.push(h('span', { class: 'chip' }, `PR#${d.pr}${d.label ? ' · ' + d.label : ''}`));
+    if (d.amount !== undefined && d.amount !== null) chips.push(h('span', { class: 'chip' }, `${money(d.amount)} billed`));
+  }
+  const lines = [h('li', { class: st.state === 'owed' ? 'urgent' : '' }, words.says)];
+  if (st.state === 'owed' && items.length) lines.push(h('li', {}, `${items.length} item${items.length > 1 ? 's' : ''} billed this draw${areas.length ? ': ' + areas.join(', ') : ''}`));
   return h('div', { class: 'card site bank' },
     h('div', { class: 'name' }, site.name),
     h('div', { class: 'meta' }, mapLink(site)),
-    h('ul', { class: 'due' }, h('li', {}, items.length
-      ? `${items.length} item${items.length > 1 ? 's' : ''} billed this draw${areas.length ? ': ' + areas.join(', ') : ''}`
-      : 'No billed items loaded for this draw yet. Note what you see.')),
+    h('ul', { class: 'due' }, lines),
     h('div', { class: 'chips' }, chips),
-    h('button', { class: 'btn primary block', onclick: () => startInspection(site) }, 'Start bank walk'),
+    h('button', { class: 'btn primary block', onclick: () => startBankWalk(site, words.start.mode) }, words.start.label),
+    words.again ? h('button', { class: 'btn block', style: 'margin-top:8px', onclick: () => startBankWalk(site, 'draw') }, words.again) : null,
     historyButton(site));
 }
 
@@ -1946,6 +2041,13 @@ function vehiclePick(onchange) {
   return box;
 }
 
+// what signing does and where the upload goes, under the Sign button
+function finishWhere(R) {
+  return R.revises
+    ? `Signing makes the corrected PDF (Revision ${R.revision}) on this phone. Once uploaded it takes the original's place in the job folder, and the original is kept beside its photos, marked superseded. It uploads by itself once there is signal.`
+    : `Signing locks the ${kindWord(R.kind)} and makes the PDF on this phone, with no signal needed. ` + whereItGoes(R.site, R.kind, R.draw) + ' It uploads by itself once there is signal.';
+}
+
 function finishCard() {
   const { R } = cur;
   const canvas = h('canvas', { class: 'sig' });
@@ -1980,9 +2082,7 @@ function finishCard() {
     canvas,
     h('div', { style: 'height:12px' }),
     btn,
-    h('p', { class: 'hint' }, R.revises
-      ? `Signing makes the corrected PDF (Revision ${R.revision}) on this phone. Once uploaded it takes the original's place in the job folder, and the original is kept beside its photos, marked superseded. It uploads by itself once there is signal.`
-      : `Signing locks the ${kindWord(R.kind)} and makes the PDF on this phone, with no signal needed. ` + whereItGoes(R.site, R.kind, R.draw) + ' It uploads by itself once there is signal.'));
+    h('p', { class: 'hint', id: 'finish-where' }, finishWhere(R)));
   requestAnimationFrame(() => {
     if (!cur || !canvas.isConnected) return;   // left the screen before it drew
     const pad = new SigPad(canvas);
@@ -2163,6 +2263,13 @@ async function alertsCard(cfg) {
     return b;
   };
   const kids = [h('h2', {}, 'Phone alerts')];
+  // His Pixel ran a copy installed from Brave (12/8: no alerts came, and every background upload was refused). Brave
+  // takes out Background Sync and seldom delivers web alerts; the app is built for Chrome on Android.
+  if (navigator.brave) {
+    kids.push(h('div', { class: 'banner amber', style: 'margin:0 0 10px' },
+      "This copy of the app runs in Brave. Brave blocks the app's alerts and background uploads. Open the app's address in Chrome, add it to your Home Screen from there, sign in, and turn alerts on in that copy.",
+      h('div', { class: 'small', style: 'margin-top:6px' }, 'The address: ', h('strong', { style: 'user-select:all' }, location.host + location.pathname.replace(/index\.html$/, '')))));
+  }
   if (!can) {
     kids.push(h('p', { class: 'hint', style: 'margin-top:0' }, /iPhone|iPad/.test(navigator.userAgent)
       ? 'On an iPhone, alerts work once the app is on your Home Screen: tap Share, then "Add to Home Screen", and open the app from there.'

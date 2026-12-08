@@ -606,7 +606,10 @@ function billedBlock(r, photoNumbers) {
   const out = [bar('Billed This Draw')];
   const b = r.billed || [];
   if (!b.length) {
-    out.push({ text: `No billed items were loaded for this draw; see ${isLoose(r) ? 'the notes' : 'Building and unit work'}.`, color: MUTED });
+    // a walk ahead of its package (12/8) has no billing to check yet
+    out.push({ text: r.draw && r.draw.early
+      ? `Walked early, before this draw's package came in: no billed items to check. See ${isLoose(r) ? 'the notes' : 'Building and unit work'}.`
+      : `No billed items were loaded for this draw; see ${isLoose(r) ? 'the notes' : 'Building and unit work'}.`, color: MUTED });
     return out;
   }
   const total = b.reduce((t, x) => t + (Number(x.billed) || 0), 0);

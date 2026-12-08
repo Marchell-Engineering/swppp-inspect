@@ -81,3 +81,124 @@ export const isLoose = (R) => !!(R && R.walk && R.walk.form === 'loose');
 
 // the picks under the notes box: a tap adds the line, nothing more
 export const DUMP_PICKS = ['Nobody on site', 'No workers on site', 'No change orders reported', 'On schedule, no delays reported', 'No stop-work notice posted'];
+
+// ---------------------------------------------------------------------------------------------
+// Where a bank walk stands (Brandon, 12/8, after he walked Del Rio and Emerald on 12/7, ahead of their next packages,
+// and the app still showed last month's draws as if owed: "I want those to be real clear whether they have the latest
+// information or whether they're going off of last month's stuff. It's not that I can't walk them early, but I need to
+// know what I'm looking at.")
+//
+// The walks for a PR are the site's app walks (its History rows of kind 'bank', by `pr`) and the walks done without the
+// app (`draw.off_app`, `[{pr, date, by}]`, put in from the record). `draw.relabel` puts an app walk on the PR it really
+// covered (`[{date, from, pr}]`: Blake's 11/12 Mills Draw #6 walk, typed up 11/14 while the site held PR#06). The
+// package is in when the draw bills items or has an amount; `draw.in` is the day it came.
+//   owed     the package is in and the loaded PR has no walk
+//   early    the next PR has a walk (walked ahead of its package)
+//   walked   the loaded PR has a walk
+//   nodraw   no package and no walk
+// Pure, so tests/bank_test.mjs runs it without a browser.
+
+// the PR after this one, as wide as it: '19' -> '20', '05' -> '06', '9' -> '10'; '' when it isn't a number
+export function nextPr(pr) {
+  const s = String(pr === null || pr === undefined ? '' : pr).trim();
+  if (!/^\d+$/.test(s)) return '';
+  return String(Number(s) + 1).padStart(s.length, '0');
+}
+
+export function bankState(site) {
+  const s = site || {};
+  const d = s.draw || {};
+  const pr = String(d.pr || '');
+  const next = nextPr(pr);
+  const fixes = Array.isArray(d.relabel) ? d.relabel : [];
+  // an older script sends no history: the last walk is all there is
+  const rows = Array.isArray(s.history) ? s.history
+    : s.last && s.last.date ? [{ kind: 'bank', date: s.last.date, pr: s.last.pr, who: s.last.inspector }] : [];
+  const walks = [
+    ...rows.filter((r) => r && r.kind === 'bank' && r.date).map((r) => {
+      const f = fixes.find((x) => x && x.date === r.date && (x.from === undefined || String(x.from) === String(r.pr || '')));
+      return { pr: String(f ? f.pr : r.pr || ''), date: r.date, by: r.who || '', app: true };
+    }),
+    ...(Array.isArray(d.off_app) ? d.off_app : []).filter((w) => w && w.date)
+      .map((w) => ({ pr: String(w.pr || ''), date: w.date, by: w.by || '', app: false })),
+  ];
+  const newest = (p) => (p ? walks.filter((w) => w.pr === p).sort((a, b) => b.date.localeCompare(a.date))[0] || null : null);
+  const has = (Array.isArray(d.items) && d.items.length > 0) || (d.amount !== null && d.amount !== undefined && d.amount !== '');
+  const walk = newest(pr);
+  const ahead = newest(next);
+  const state = has && !walk ? 'owed' : ahead ? 'early' : walk ? 'walked' : 'nodraw';
+  return {
+    state, pr, next, label: d.label || '', amount: has && d.amount !== undefined ? d.amount : null, in: d.in || '', has,
+    walk, ahead, before_billing: !!(walk && d.in && walk.date < d.in),
+  };
+}
+
+const md = (iso) => { const [, m, d] = String(iso).split('-').map(Number); return `${m}/${d}`; };
+
+// "walked 11/17", "walked 11/14 by Blake", "walked 12/7 (off the app)"; `me` is the signed-in inspector's short name
+export function walkedText(w, me) {
+  if (!w) return '';
+  return `walked ${md(w.date)}${w.by && w.by !== me ? ` by ${w.by}` : ''}${w.app ? '' : ' (off the app)'}`;
+}
+
+// 'PR#19 (Bank Draw 19)'; a label's own aside is left off, so 'Draw #11 (AIA #9)' reads 'PR#10 (Draw #11)'
+export function drawName(pr, label) {
+  const l = String(label || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+  return pr ? `PR#${pr}${l ? ` (${l})` : ''}` : l || 'the draw';
+}
+
+// the folder a walk ahead of its package files to, as Claude names draw folders: '26.12 PR20'
+export const earlyFolder = (date, pr) => `${String(date).slice(2, 4)}.${String(date).slice(5, 7)} PR${pr}`;
+
+// The words for a site's state, on the home screen: `badge` and `line` for the folded row, `says` for the card, `start`
+// for its main button (`mode` 'draw' walks the loaded draw, 'early' the next PR with no billing) and `again` for a
+// second walk of a draw already walked. `today` is the site's date (YYYY-MM-DD).
+export function bankWords(st, { today = '', me = '' } = {}) {
+  const pr = st.pr ? `PR#${st.pr}` : '';
+  const named = drawName(st.pr, st.label);
+  const walked = walkedText(st.walk, me);
+  const billing = st.before_billing ? `, before its billing came in ${md(st.in)}` : '';
+  const early = st.ahead ? `PR#${st.next} ${walkedText(st.ahead, me).replace(/^walked/, 'walked early')}. Waiting on its package.` : '';
+  // how old the app's draw is: by the day its package came in, else the day it was walked
+  const since = st.in || (st.walk && st.walk.date) || '';
+  const months = since && today ? (Number(today.slice(0, 4)) - Number(since.slice(0, 4))) * 12 + Number(today.slice(5, 7)) - Number(since.slice(5, 7)) : 0;
+  const lead = months <= 0 ? "The app's newest draw is already walked" : months === 1 ? "The app still has last month's draw" : 'The app still has an older draw';
+  const earlyStart = st.next ? { label: `Start early walk: PR#${st.next} (no billing yet)`, mode: 'early' } : { label: 'Start bank walk', mode: 'draw' };
+  if (st.state === 'owed') {
+    const amt = st.amount === null ? '' : money(st.amount);
+    return {
+      badge: { text: 'Walk owed', tone: 'red' },
+      line: `New draw${st.in ? ` in ${md(st.in)}` : ''}${pr ? `: ${pr}` : ''}. Not walked yet.`,
+      says: `New draw${st.in ? ` in ${md(st.in)}` : ''}: ${[pr, st.label, amt].filter(Boolean).join(', ')}. Not walked yet.`,
+      start: { label: pr ? `Start bank walk: ${pr}` : 'Start bank walk', mode: 'draw' },
+      again: '',
+    };
+  }
+  if (st.state === 'early') {
+    return {
+      badge: { text: 'Walked early', tone: 'green' },
+      line: early,
+      says: `${st.walk ? `${lead}: ${named}, ${walked}${billing}. ` : st.has ? '' : 'No draw on file. '}${early}`,
+      start: earlyStart,
+      again: '',
+    };
+  }
+  if (st.state === 'walked') {
+    return {
+      badge: { text: 'Walked', tone: 'green' },
+      line: st.before_billing ? `App has ${pr || 'the draw'}, ${walked}${billing}.` : `App has ${pr || 'the draw'}, ${walked}. Next package not in yet.`,
+      // a walk with no draw behind it (13th St, 11/5) holds no billing to be old
+      says: st.has ? `${lead}: ${named}, ${walked}${billing}. The next package isn't in the app yet.`
+        : `No draw on file. ${pr || 'The draw'} ${walked}, with no billing. The next package isn't in the app yet.`,
+      start: earlyStart,
+      again: pr ? `Walk ${pr} again` : '',
+    };
+  }
+  return {
+    badge: { text: 'No draw', tone: '' },
+    line: 'No draw on file.',
+    says: 'No draw on file. No billed items to check; note what you see.',
+    start: { label: pr ? `Start bank walk: ${pr} (no billing)` : 'Start bank walk', mode: 'draw' },
+    again: '',
+  };
+}
