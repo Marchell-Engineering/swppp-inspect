@@ -71,7 +71,7 @@ export function walkPdfName(template, R) {
 // Excel spreadsheet, I'd rather have the form be a little more loosey-goosey, basically a place for me to dump in
 // notes, because I'm talking to these contractors and they're bringing up different disparate things, and I don't
 // want to be clicking into a bunch of random boxes." One notes box and a record button; the draw's items are a
-// reference list with optional taps, and only something written or said is required to sign.
+// reference list with optional taps. Since 12/8 nothing on any bank walk is required to sign (bankGaps in main.js).
 // Claude's pick (his to change): every walker but a QSP delegate gets it, so Brandon's walks are loose and Blake's
 // keep the prompts, which help someone who doesn't write the PACS report himself. Keyed on the inspector's role,
 // which already reaches the phone, so it needs no script push. The walk keeps its form (`walk.form`), so a

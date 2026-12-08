@@ -189,6 +189,9 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--blue-2); ou
 .missing { margin: 0; padding-left: 18px; }
 .missing li { margin: 4px 0; }
 .missing a { color: var(--red); }
+.gaps { margin: 0; padding-left: 18px; }
+.gaps li { margin: 4px 0; }
+.gaps a { color: #4d3500; }
 
 /* lists */
 .list { list-style: none; margin: 0; padding: 0; }

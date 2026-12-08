@@ -633,7 +633,7 @@ function billedBlock(r, photoNumbers) {
           x.about ? { text: [x.work || '', { text: `\n${x.about}`, fontSize: 7.5, color: MUTED }] } : (x.work || ''),
           { text: money(x.billed), alignment: 'right' },
           prog(x),
-          { text: SEEN_LABEL[x.seen] || (isLoose(r) ? 'not marked' : '--'), bold: !!x.seen || !isLoose(r), color: x.seen ? tone(x.seen) : MUTED },
+          { text: SEEN_LABEL[x.seen] || 'not marked', bold: !!x.seen, color: x.seen ? tone(x.seen) : MUTED },
           x.note || '',
           { text: (photoNumbers[x.id] || []).map((n) => `Photo ${n}`).join(', '), fontSize: 7.5 },
         ]),
@@ -686,7 +686,7 @@ function walkBlock(r) {
   return [
     bar('Site Visit'),
     kvRows([
-      ['Met on site', w.met],
+      ['Met on site', w.met || 'not recorded'],
       ['Talked with by phone', w.phone_with],
       ['Weather and ground', w.weather],
     ]),

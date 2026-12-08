@@ -1610,10 +1610,10 @@ function visitCard() {
     field('Weather and ground', wx, true, pickRow(WEATHER_PICKS, wx, 'weather', w)));
 }
 
+// done when each item is marked and each that doesn't match says what was seen; a gap is not a warning (12/8: nothing
+// on a bank walk is required)
 function billedStatus() {
-  const b = cur.R.billed;
-  if (b.some((x) => x.seen && !seenGood(x.seen) && !x.note.trim())) return 'warn';
-  return b.every((x) => x.seen) ? 'done' : '';
+  return cur.R.billed.every((x) => x.seen && (seenGood(x.seen) || x.note.trim())) ? 'done' : '';
 }
 
 function billedCard() {
@@ -1644,7 +1644,7 @@ function billedCard() {
         return box;
       }
       if (x.seen && !seenGood(x.seen)) {
-        box.append(field(x.seen === 'unseen' ? "Why you couldn't see it (required)" : 'What you saw (required)',
+        box.append(field(x.seen === 'unseen' ? "Why you couldn't see it" : 'What you saw',
           h('textarea', { value: x.note, placeholder: x.seen === 'unseen' ? 'e.g. Unit locked, no answer from Nicole' : 'e.g. Front and side primed, back not started', oninput: (e) => { x.note = e.target.value; save(); } })));
       } else if (seenGood(x.seen)) {
         box.append(field('Notes', h('input', { type: 'text', value: x.note, oninput: (e) => { x.note = e.target.value; save(); } }), true));
@@ -1962,29 +1962,18 @@ function creekPhotoWidget(ref, caption) {
 
 // --- finish and sign ----------------------------------------------------------------------------
 
+// What stops Sign & finish. A bank walk is held only by a correction with no reason and times that contradict each
+// other (bankGaps lists its blanks, which it signs past); an inspection, a couldn't-inspect record and a creek log
+// keep every check.
 function missingAll() {
   const { R } = cur;
   const m = [];
   if (R.revises && !R.revision_reason.trim()) m.push(['fix', 'Say what the correction changes and why']);
+  if (R.kind === 'bank') return m.concat(whenProblems(R).map((t) => ['when', 'When and where: ' + t]));
   // a walk on an earlier day: blank would make it finish when signed, a day or more later
   if (!R.revises && !R.end_ms && R.date !== localDate(Date.now(), R.tz)) m.push(['when', 'When and where: the time you finished']);
   for (const t of whenProblems(R)) m.push(['when', 'When and where: ' + t]);
   if (R.kind === 'creek') return m.concat(creekMissing(R));
-  if (R.kind === 'bank' && isLoose(R)) {
-    // only that something was written or said: the draw items and the boxes are optional on this form
-    if (!R.walk.dump.trim() && !(R.voice || []).length) m.push(['notes', 'Write or record your notes']);
-    if (asksVehicle(R) && !R.vehicle) m.push(['finish', 'Say whose vehicle you drove']);
-    return m;
-  }
-  if (R.kind === 'bank') {
-    if (!R.walk.met.trim()) m.push(['visit', 'Say who you met on site (or tap "Nobody on site")']);
-    const open = R.billed.filter((x) => !x.seen).length;
-    if (open) m.push(['billed', `Billed items: ${open} not checked yet`]);
-    const noNote = R.billed.filter((x) => x.seen && !seenGood(x.seen) && !x.note.trim()).length;
-    if (noNote) m.push(['billed', `Billed items: say what you saw on ${noNote === 1 ? "the one that doesn't match" : `the ${noNote} that don't match`}`]);
-    if (asksVehicle(R) && !R.vehicle) m.push(['finish', 'Say whose vehicle you drove']);
-    return m;
-  }
   if (!R.types.length) m.push(['type', 'Pick the inspection type']);
   if (R.carried.some((x) => !x.status)) m.push(['carried', 'Mark each open item still open or fixed']);
   if (asksVehicle(R) && !R.vehicle) m.push(['finish', 'Say whose vehicle you drove']);
@@ -2012,14 +2001,44 @@ function asksVehicle(R) {
   return (R.kind === 'inspection' || R.kind === 'bank') && !R.corrected_by && !!(R.inspector && R.inspector.ask_vehicle);
 }
 
-function missingBanner() {
-  const missing = missingAll();
-  return missing.length
-    ? h('div', { class: 'banner red' }, h('strong', {}, 'Still needed:'),
-      h('ul', { class: 'missing' }, missing.map(([id, t]) => h('li', {}, h('a', { href: '#card-' + id, onclick: (e) => { e.preventDefault(); document.getElementById('card-' + id)?.scrollIntoView({ behavior: 'smooth' }); } }, t)))),
-      h('button', { class: 'btn sm', style: 'margin-top:6px', onclick: () => repaint(['finish']) }, 'Check again'))
-    : h('div', { class: 'banner green' }, 'Everything is filled in.');
+// A bank walk's blanks (Brandon, 12/8, while Blake wrote up the Mills Ranch walk on his phone: "the bank inspections
+// aren't like the SWPPP inspections where they go out on a report that the app generates. So I'm not fussed about
+// those fields being 'required'. He should be able to submit with what he's got even if there's gaps, that's for the
+// desk session and follow-up emails to handle."). Listed on the Sign card so the walker sees them; none holds Sign.
+// A blank vehicle stops Blake's bill until --vehicle answers it; a blank finish reads as the time he signs.
+function bankGaps(R) {
+  const m = [];
+  if (!R.revises && !R.end_ms && R.date !== localDate(Date.now(), R.tz)) m.push(['when', 'When and where: the time you finished']);
+  if (isLoose(R)) {
+    if (!R.walk.dump.trim() && !(R.voice || []).length) m.push(['notes', 'Notes: nothing written or recorded']);
+  } else {
+    if (!R.walk.met.trim()) m.push(['visit', 'Who you met on site']);
+    const open = R.billed.filter((x) => !x.seen).length;
+    if (open) m.push(['billed', `Billed items: ${open} not checked`]);
+    const noNote = R.billed.filter((x) => x.seen && !seenGood(x.seen) && !x.note.trim()).length;
+    if (noNote) m.push(['billed', `Billed items: what you saw on ${noNote === 1 ? "the one that doesn't match" : `the ${noNote} that don't match`}`]);
+  }
+  if (asksVehicle(R) && !R.vehicle) m.push(['finish', 'Whose vehicle you drove']);
+  return m;
 }
+
+const gapsOf = (R) => (R.kind === 'bank' ? bankGaps(R) : []);
+
+function missingBanner() {
+  const { R } = cur;
+  const missing = missingAll();
+  const gaps = gapsOf(R);
+  const jump = (cls, list) => h('ul', { class: cls }, list.map(([id, t]) => h('li', {}, h('a', { href: '#card-' + id, onclick: (e) => { e.preventDefault(); document.getElementById('card-' + id)?.scrollIntoView({ behavior: 'smooth' }); } }, t))));
+  const again = () => h('button', { class: 'btn sm', style: 'margin-top:6px', onclick: () => repaint(['finish']) }, 'Check again');
+  const parts = [];
+  if (missing.length) parts.push(h('div', { class: 'banner red' }, h('strong', {}, 'Still needed:'), jump('missing', missing), gaps.length ? null : again()));
+  if (gaps.length) parts.push(h('div', { class: 'banner amber' }, h('strong', {}, 'Left blank. You can still sign:'), jump('gaps', gaps), again()));
+  if (!parts.length) return h('div', { class: 'banner green' }, 'Everything is filled in.');
+  return parts.length === 1 ? parts[0] : h('div', {}, ...parts);
+}
+
+// what the Sign card's list shows, to tell when it needs drawing again
+const bannerKey = () => [...missingAll(), ['', '|'], ...gapsOf(cur.R)].map((x) => x[1]).join('|');
 
 // whose vehicle: picked in place, so a signature already drawn stays put
 function vehiclePick(onchange) {
@@ -2056,12 +2075,12 @@ function finishCard() {
   // a QSP's correction of a delegate's report is signed by the QSP (Brandon, 11/20)
   const ins = R.corrected_by || R.inspector;
   let banner = missingBanner();
-  let shown = missingAll().map((x) => x[1]).join('|');
+  let shown = bannerKey();
   // the list and the button follow each answer as it is saved (save() calls this), not only on "Check again":
   // a No on the last question takes it off the list, and a signature drawn first lets Sign go (12/2, Astra B7)
   const refresh = () => {
     if (!banner.isConnected) return;
-    const now = missingAll().map((x) => x[1]).join('|');
+    const now = bannerKey();
     if (now !== shown) {
       const fresh = missingBanner();
       banner.replaceWith(fresh);
