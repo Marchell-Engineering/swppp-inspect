@@ -1047,12 +1047,12 @@ function carriedCard() {
         x.location ? h('div', { class: 'sub' }, x.location) : null,
         // marked fixed from the report email's link: the inspector confirms it on site (Att. D II.J.2)
         x.reported ? h('div', { class: 'banner blue', style: 'margin:8px 0 0' },
-          h('strong', {}, `${x.reported.by} marked this fixed ${shortDate(x.reported.at, R.tz)}`),
+          h('strong', {}, `${x.reported.by} reported this fixed ${shortDate(x.reported.at, R.tz)}`),
           x.reported.note ? `: "${x.reported.note}"` : '', x.reported.photo ? ' (photo in the job folder)' : '',
           '. Check it, and mark it Fixed only if it is.') : null,
         R.revises
           ? h('div', { style: 'margin-top:10px' }, h('span', { class: 'chip ' + (x.status === 'closed' ? 'green' : '') }, x.status === 'closed' ? 'Fixed' : 'Still open'),
-            h('span', { class: 'sub' }, ' (a correction can\'t change this)'))
+            h('span', { class: 'sub' }, ' (a correction can\'t change this; the next walk closes it)'))
           : h('div', { class: 'seg', style: 'margin-top:10px' },
             segBtn('Still open', x.status === 'open', '', () => { x.status = 'open'; x.closed_on = ''; save(); repaint(['carried']); }),
             segBtn('Fixed', x.status === 'closed', 'good', () => { x.status = 'closed'; x.closed_on = x.closed_on || today; save(); repaint(['carried']); })));
@@ -1307,7 +1307,7 @@ function itemsCard() {
   const { R } = cur;
   return card('items', 'New action items',
     R.revises ? h('p', { class: 'hint', style: 'margin-top:0' }, 'A correction can reword these and add new ones. It can\'t remove one the signed report already had.')
-      : R.items.length ? null : h('p', { class: 'hint', style: 'margin-top:0' }, 'Anything the contractor needs to fix. Each one carries forward until someone marks it fixed.'),
+      : R.items.length ? null : h('p', { class: 'hint', style: 'margin-top:0' }, 'Anything the contractor needs to fix. Each one carries forward until an inspector marks it Fixed on a later walk.'),
     R.items.map((x, i) => h('div', { class: 'item' },
       field('Item', h('input', { type: 'text', value: x.title, placeholder: 'e.g. Silt fence', oninput: (e) => { x.title = e.target.value; save(); } })),
       field("What's wrong and what to do", h('textarea', { value: x.description, oninput: (e) => { x.description = e.target.value; save(); } })),

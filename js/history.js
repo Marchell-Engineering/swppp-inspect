@@ -7,7 +7,7 @@
 
 import { h, segBtn } from './dom.js';
 import { TYPES, MISSED_REASONS } from './checklist.js';
-import { fmtLocal } from './weather.js';
+import { fmtLocal, localDate } from './weather.js';
 
 export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const mdy = (iso) => { const [y, m, d] = iso.split('-').map(Number); return `${m}/${d}/${String(y).slice(2)}`; };
@@ -42,7 +42,10 @@ export function itemState(x, today) {
     return { word: `Fixed ${mdy(x.closed_on)}${late ? `, ${late} day${late > 1 ? 's' : ''} late` : x.due ? ', on time' : ''}`, tone: late ? 'amber' : 'green', closed: true };
   }
   if (x.closed_text) return { word: 'Closed, date not on record', tone: '', closed: true };
-  if (x.reported) return { word: `Marked fixed by ${x.reported.by}, to confirm`, tone: 'blue', closed: false };
+  // the contractor's tick is "reported fixed"; only an inspector's Fixed on a walk closes it (Matt, 12/9 VLC: the
+  // same words for both read as if the inspector had missed it; Brandon 12/10: "theres some confusion ... as to
+  // how to close out action items")
+  if (x.reported) return { word: 'Reported fixed, to check on the next walk', tone: 'blue', closed: false };
   if (x.due && x.due < today) return { word: `Open, ${Math.round((Date.parse(today) - Date.parse(x.due)) / 864e5)} days past due`, tone: 'red', closed: false };
   return { word: 'Open', tone: 'amber', closed: false };
 }
@@ -71,7 +74,15 @@ export function itemRow(x, today, onDay) {
   if (x.description) kids.push(h('p', { style: 'margin:6px 0 0' }, x.description));
   if (x.location) kids.push(h('div', { class: 'sub' }, x.location));
   if ((x.seen_open || []).length) kids.push(h('div', { class: 'sub' }, `Still open at the ${x.seen_open.map(mdy).join(', ')} inspection${x.seen_open.length > 1 ? 's' : ''}`));
-  if (x.reported) kids.push(h('div', { class: 'sub' }, `${x.reported.by} marked it fixed ${shortDate(x.reported.at, 'America/Los_Angeles')}${x.reported.note ? `: "${x.reported.note}"` : ''}`));
+  if (x.reported) {
+    // a flag still standing came after the last walk that found the item open (the script drops one a later walk
+    // saw still open, settleReported in Code.gs), so say which walk it followed
+    const day = localDate(x.reported.at, 'America/Los_Angeles');
+    const walk = (x.seen_open || []).filter((d) => d <= day).pop();
+    kids.push(h('div', { class: 'sub' }, `${x.reported.by} reported it fixed ${fmtLocal(x.reported.at, 'America/Los_Angeles')}`
+      + `${walk ? `, after the ${mdy(walk)} inspection` : ''}${x.reported.note ? `: "${x.reported.note}"` : ''}`
+      + `${/[.!?]$/.test(String(x.reported.note || '').trim()) ? '' : '.'} It stays open until an inspector sees the fix on a walk and marks it Fixed.`));
+  }
   if (x.closed_on && (x.close_note || x.confirmed_on)) {
     kids.push(h('div', { class: 'sub' }, [x.close_note ? `"${x.close_note}"` : '', x.confirmed_on ? `confirmed at the ${mdy(x.confirmed_on)} inspection${x.confirmed_by ? ' (' + x.confirmed_by + ')' : ''}` : ''].filter(Boolean).join(', ')));
   }
