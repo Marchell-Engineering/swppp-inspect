@@ -456,11 +456,20 @@ export function unionSeen(a, b) {
 //   post    a QPE ended within the last 96 hours and the on-site gauge caught 0.5 in or more over it
 // Any of them also counts as the weekly.
 
+export const PRE_HOURS = 120;
+export const POST_HOURS = 96;
+
+// every storm the phone knows as of a time, the ones on record and the ones forecast: the one list the type, what's
+// due and the Rain windows screen (js/rain.js) all read
+export function stormsAt(nowMs, forecast, seen) {
+  return unionSeen((seen || []).map((s) => settle(s, nowMs)), forecast ? forecast.qpes : []);
+}
+
 export function classify(nowMs, forecast, seen, stormGaugeIn) {
-  const qpes = unionSeen((seen || []).map((s) => settle(s, nowMs)), forecast ? forecast.qpes : []);
+  const qpes = stormsAt(nowMs, forecast, seen);
   const during = qpes.find((q) => q.start_ms <= nowMs && nowMs < q.end_ms) || null;
-  const next = qpes.find((q) => q.start_ms > nowMs && q.start_ms - nowMs <= 120 * HOUR) || null;
-  const recent = qpes.filter((q) => q.end_ms <= nowMs && nowMs - q.end_ms <= 96 * HOUR).pop() || null;
+  const next = qpes.find((q) => q.start_ms > nowMs && q.start_ms - nowMs <= PRE_HOURS * HOUR) || null;
+  const recent = qpes.filter((q) => q.end_ms <= nowMs && nowMs - q.end_ms <= POST_HOURS * HOUR).pop() || null;
   const types = ['weekly'];
   if (next) types.push('pre');
   if (during) types.push('during');
@@ -469,7 +478,8 @@ export function classify(nowMs, forecast, seen, stormGaugeIn) {
   return { types, next, during, recent, gauge };
 }
 
-// what each site owes, for the sites screen
+// what each site owes, for the sites screen. A storm inspection also carries its type and its storm's start, so the Rain
+// windows screen marks the same ones due (js/rain.js)
 export function whatsDue(nowMs, forecast, seen, last, tz) {
   const out = [];
   const c = classify(nowMs, forecast, seen, null);
@@ -477,13 +487,13 @@ export function whatsDue(nowMs, forecast, seen, last, tz) {
   const since = (ms) => lastMs !== null && last.date >= localDate(ms, tz);
   const did = (t) => last && (last.types || []).includes(t);
   if (c.during && !(last && last.date === localDate(nowMs, tz))) {
-    out.push({ urgent: true, text: `QPE under way: inspect once every 24 h until ${fmtLocal(c.during.end_ms, tz)}` });
+    out.push({ urgent: true, type: 'during', storm_ms: c.during.start_ms, text: `QPE under way: inspect once every 24 h until ${fmtLocal(c.during.end_ms, tz)}` });
   }
-  if (c.next && !(since(c.next.start_ms - 120 * HOUR) && did('pre'))) {
-    out.push({ urgent: true, qsp: true, text: `Pre-storm inspection due before ${fmtLocal(c.next.start_ms, tz)} (QPE, ${c.next.total.toFixed(2)}")` });
+  if (c.next && !(since(c.next.start_ms - PRE_HOURS * HOUR) && did('pre'))) {
+    out.push({ urgent: true, qsp: true, type: 'pre', storm_ms: c.next.start_ms, text: `Pre-storm inspection due before ${fmtLocal(c.next.start_ms, tz)} (QPE, ${c.next.total.toFixed(2)}")` });
   }
   if (c.recent && !(since(c.recent.end_ms) && did('post'))) {
-    out.push({ urgent: true, text: `Post-storm inspection by ${fmtLocal(c.recent.end_ms + 96 * HOUR, tz)} if the site gauge caught 0.5" or more` });
+    out.push({ urgent: true, type: 'post', storm_ms: c.recent.start_ms, text: `Post-storm inspection by ${fmtLocal(c.recent.end_ms + POST_HOURS * HOUR, tz)} if the site gauge caught 0.5" or more` });
   }
   if (!out.length) {
     const age = lastMs === null ? null : Math.floor((Date.parse(localDate(nowMs, tz) + 'T12:00:00') - lastMs) / (24 * HOUR));

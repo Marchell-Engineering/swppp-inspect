@@ -281,3 +281,26 @@ textarea.dump { min-height: 220px; }
 .fold > .card.site { box-shadow: none; border-radius: 0; margin: 0; padding: 0 0 14px; }
 .fold > .card.site > .name { display: none; }
 .nothing-due .sub { margin-top: 4px; }
+
+/* rain windows (Brandon 12/23): the strip on the home screen, and the screen it opens */
+.rain-strip { display: block; width: 100%; border: 0; text-align: left; position: relative; padding-right: 34px; }
+.rain-strip::after {
+  content: ""; position: absolute; right: 16px; top: 50%; width: 8px; height: 8px; margin-top: -5px;
+  border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg);
+}
+.rain-top { display: flex; align-items: baseline; gap: 8px; }
+.rain-title { flex: 1; font-weight: 700; font-size: 17px; }
+.rain-old { color: var(--amber); font-weight: 650; }
+.rain-site { display: flex; gap: 10px; margin-top: 8px; font-size: 15px; }
+.rain-name { flex: none; width: 76px; font-weight: 650; }
+.rain-lines > span { display: block; text-wrap: balance; }
+.rain-lines > span + span { margin-top: 4px; }
+.rain-lines .due-now { color: var(--red); font-weight: 650; }
+.rain-card h2 { margin-bottom: 2px; }
+.rain-none { margin-top: 10px; font-size: 16px; }
+.storm { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.storm-head { font-weight: 700; font-size: 16px; }
+.win { margin-top: 10px; }
+.win-head { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: 14px; font-weight: 650; color: var(--muted); }
+.win-time { font-size: 16px; }
+.win-time.open { font-weight: 700; }

@@ -1,7 +1,7 @@
 // The offline layer: keeps a copy of the app on the phone so it opens with no signal. Bump VERSION with
 // every app change (tools/publish.sh does it), so phones pick up the new copy; the app then offers an
 // Update button on the sites screen, never in the middle of an inspection.
-const VERSION = 'v0.3.10-202612101453';
+const VERSION = 'v0.3.11-202612231125';
 importScripts('js/upload_core.js');   // the upload steps the app uses too (SwpppUpload)
 const CACHE = 'swppp-inspect-' + VERSION;
 const SHELL = [
@@ -18,6 +18,7 @@ const SHELL = [
   'js/history.js',
   'js/media.js',
   'js/pdf.js',
+  'js/rain.js',
   'js/selftest.js',
   'js/settings.js',
   'js/store.js',

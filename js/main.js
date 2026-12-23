@@ -13,6 +13,7 @@ import { Recorder, supported as canRecord, closeStale, clipKey, extFor, fmtSecs,
 import { h, segBtn } from './dom.js';
 import { historyView, reportRow } from './history.js';
 import { fillTest, testPhoto, testSignature, TEST_PHOTOS } from './selftest.js';
+import { siteWindows, stormLine, stormHead, rainText, ageText, when, OLD_HOURS } from './rain.js';
 import { OBS, POINTS, READ_KINDS, READ_AT, LOG_PICKS, newCreek, photoId, creekPdfName, creekMissing } from './creek.js';
 
 const $app = document.getElementById('app');
@@ -91,6 +92,7 @@ async function render() {
   if (view.name === 'inspect') return renderInspect(view.id);
   if (view.name === 'done') return renderDone(view.id);
   if (view.name === 'history') return renderHistory(view.id);
+  if (view.name === 'rain') return renderRain();
 }
 
 $back.addEventListener('click', () => history.back());
@@ -200,6 +202,8 @@ async function renderHome() {
       }))));
   }
 
+  const strip = await rainStrip(cfg);
+  if (strip) out.push(strip);
   // The sites (Brandon, 12/8: "a better homepage with just the inspections that are actually due shown up", and the
   // bank walks "kind of like their own category"). Due now: a full card for each SWPPP site with something urgent and
   // each bank walk owed. Then the bank walks, the SWPPP sites not due, and the creek and test sites, one folded row each
@@ -313,6 +317,107 @@ async function renderHome() {
   for (const d of $app.querySelectorAll('details.fold')) if (opened.has(d.dataset.site)) d.open = true;
 }
 
+// ---------------------------------------------------------------------------------------------
+// rain windows (Brandon, 12/23): "an at-a-glance of what the windows are for pre, during, and post-rain inspections."
+// A strip at the top of the home screen, one line per storm at each SWPPP site; a tap opens every window. Both draw from
+// what the phone last saved (js/rain.js), so they read with no signal and say how old the forecast is.
+
+async function rainSites(cfg) {
+  const now = Date.now();
+  const out = [];
+  for (const site of cfg.sites.filter((s) => swpppSite(s) && !s.test)) {
+    const tz = site.tz || 'America/Los_Angeles';
+    const wx = await kv.get('wx:' + site.id);
+    out.push({ site, tz, now, ...siteWindows(now, wx && wx.forecast, await kv.get('seen:' + site.id), site.last, tz) });
+  }
+  return out;
+}
+
+// the forecast's age over all the sites, by the oldest pull; { text, old } for the strip
+function rainAge(sites) {
+  const ages = sites.map((x) => x.age_ms).filter((a) => a !== null);
+  const off = !navigator.onLine;
+  if (!ages.length) return { text: off ? 'No signal' : '', old: off };
+  const oldest = Math.max(...ages);
+  return { text: `${off ? 'No signal, forecast' : 'Forecast'} ${ageText(oldest)}`, old: off || oldest >= OLD_HOURS * HOUR };
+}
+
+async function rainStrip(cfg) {
+  const sites = await rainSites(cfg);
+  if (!sites.length) return null;
+  const age = rainAge(sites);
+  return h('button', { class: 'card rain-strip', id: 'rain-strip', onclick: () => go({ name: 'rain' }) },
+    h('span', { class: 'rain-top' }, h('span', { class: 'rain-title' }, 'Rain windows'), h('span', { class: 'sub small' + (age.old ? ' rain-old' : '') }, age.text)),
+    sites.map((x) => h('span', { class: 'rain-site' },
+      h('span', { class: 'rain-name' }, x.site.short_name || x.site.name),
+      h('span', { class: 'rain-lines' }, x.storms.length
+        ? x.storms.map((s) => h('span', { class: [s.pre, ...s.during, s.post].some((w) => w && w.tag === 'due') ? 'due-now' : '' }, stormLine(s, x.now, x.tz)))
+        : h('span', { class: 'sub' }, x.none)))));
+}
+
+// the strip or the screen again, when the signal or the clock has moved and nothing else has
+async function paintRain() {
+  if (view.name === 'rain') return renderRain();
+  const strip = view.name === 'home' && document.getElementById('rain-strip');
+  const cfg = strip && await kv.get('config');
+  const fresh = cfg && await rainStrip(cfg);
+  if (fresh && strip.isConnected) strip.replaceWith(fresh);
+}
+
+// one kind of inspection: its name, a chip when it is due or done, and its window (or windows: only the first can be open)
+function windowRow(label, windows, note, done) {
+  const { tag } = windows[0];
+  return h('div', { class: 'win' },
+    h('div', { class: 'win-head' }, h('span', { class: 'grow' }, label),
+      tag ? h('span', { class: 'chip ' + (tag === 'due' ? 'red' : 'green') }, tag === 'due' ? 'Due now' : done) : null),
+    windows.map((w) => h('div', { class: 'win-time' + (w.tag ? ' open' : '') }, w.text)),
+    note ? h('div', { class: 'sub small' }, note) : null);
+}
+
+async function renderRain() {
+  const cfg = await kv.get('config');
+  if (!cfg) return go({ name: 'signin' }, true);
+  const sites = await rainSites(cfg);
+  if (view.name !== 'rain') return;
+  cur = null;
+  $title.textContent = 'Rain windows';
+  $back.hidden = false;
+  const qsp = cfg.inspector.role === 'qsp';
+  const btn = h('button', { class: 'btn block' }, 'Refresh');
+  btn.addEventListener('click', () => refreshRain(btn));
+  $app.replaceChildren(
+    navigator.onLine ? '' : h('div', { class: 'banner amber' }, 'No signal. These windows come from the last forecast saved on this phone.'),
+    ...sites.map((x) => {
+      const { site, tz, now } = x;
+      const span = (w) => `${when(w.from_ms, tz)} to ${when(w.to_ms, tz)}`;
+      const did = site.last && site.last.date ? `Done ${md(site.last.date)}` : 'Done';
+      return h('section', { class: 'card rain-card', 'data-site': site.id },
+        h('h2', {}, site.short_name || site.name),
+        x.age_ms === null ? null : h('div', { class: 'sub small' + (x.age_ms >= OLD_HOURS * HOUR ? ' rain-old' : '') },
+          `NWS forecast pulled ${fmtLocal(now - x.age_ms, tz)}, ${ageText(x.age_ms)}`),
+        x.storms.length ? x.storms.map((s) => h('div', { class: 'storm' },
+          h('div', { class: 'storm-head' }, stormHead(s, tz)),
+          rainText(s) ? h('div', { class: 'sub' }, rainText(s)) : null,
+          s.pre ? windowRow('Pre-storm', [{ ...s.pre, text: span(s.pre) }], qsp ? '' : 'A QSP does this one.', did) : null,
+          s.during.length ? windowRow('During storm', s.during.map((w) => ({ ...w, text: span(w) })),
+            s.during.length > 1 ? 'One inspection in each 24 hours.' : 'One inspection.', 'Inspected today') : null,
+          windowRow('Post-storm', [{ ...s.post, text: span(s.post) }], 'Only if the site gauge caught 0.5" or more.', did)))
+          : h('div', { class: 'rain-none' }, x.none));
+    }),
+    btn,
+    h('button', { class: 'btn block', style: 'margin-top:8px', onclick: () => go({ name: 'home' }) }, 'Back to sites'));
+}
+
+async function refreshRain(btn) {
+  if (!navigator.onLine) return toast('No signal: showing the last saved forecast.');
+  btn.disabled = true;
+  btn.textContent = 'Pulling the forecast…';
+  const cfg = await kv.get('config');
+  const got = await Promise.all(cfg.sites.filter((s) => swpppSite(s) && !s.test).map((s) => pullWeather(s).catch(() => null)));
+  if (got.some((x) => !x || !x.fresh)) toast("Couldn't get a new forecast for every site. The saved one still shows.");
+  if (view.name === 'rain') renderRain();
+}
+
 // Refresh the site list, sending this phone's storms and taking everyone else's back.
 async function syncConfig() {
   const cfg = await kv.get('config');
@@ -342,6 +447,7 @@ async function prefetchWeather() {
     if (wx && wx.forecast) changed = true;
   }
   if (changed && view.name === 'home') renderHome();
+  if (changed && view.name === 'rain') renderRain();
 }
 
 async function pullWeather(site, timeoutMs = 20000) {
@@ -2603,10 +2709,10 @@ async function boot() {
   registerSW();
   persist();
   netBadge();
-  window.addEventListener('online', () => { netBadge(); setTimeout(() => { flush(); prefetchWeather(); }, 3000); });
-  window.addEventListener('offline', netBadge);
+  window.addEventListener('online', () => { netBadge(); paintRain(); setTimeout(() => { flush(); prefetchWeather(); }, 3000); });
+  window.addEventListener('offline', () => { netBadge(); paintRain(); });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') { flush(); prefetchWeather(); }
+    if (document.visibilityState === 'visible') { flush(); paintRain(); prefetchWeather(); }
     else { saveNow(); toBackground(); }
   });
   setInterval(() => flush(), 90e3);
@@ -2631,7 +2737,7 @@ async function boot() {
   if (join && join.trim().toUpperCase() !== String((await kv.get('code')) || '').trim().toUpperCase()) {
     toast(`This phone is signed in as ${cfg.inspector.name}. Sign out first to use that link.`);
   }
-  prefetchWeather().then(syncConfig).then((c) => { if (c && view.name === 'home') renderHome(); });
+  prefetchWeather().then(syncConfig).then((c) => { if (c && view.name === 'home') renderHome(); else if (c) paintRain(); });
   flush();
 }
 
